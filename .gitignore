@@ -1,0 +1,31 @@
+# 构建产物（安装包走 GitHub Releases，不进仓库）
+dist/
+*.exe
+*.dll
+*.pdb
+
+# 本机配置与密钥（绝不入库）
+config/
+data/
+logs/
+backups/
+modules/
+*.local.json
+secrets*.json
+config.enc
+*.enc
+*.db
+*.db-wal
+*.db-shm
+history.json
+portable.marker
+
+# 编辑器与系统
+.vs/
+.vscode/
+*.user
+Thumbs.db
+Desktop.ini
+
+# 未打码截图原图（仅本地保留）
+软件测试图片/_未打码原图/
