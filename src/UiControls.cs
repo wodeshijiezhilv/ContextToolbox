@@ -972,4 +972,83 @@ namespace ContextToolbox
                 killedProcs, removedKeys, removedStartup ? "是" : "无", removedBin ? "是" : "无/已保留");
         }
     }
+
+    internal static class UndoConflictPrompt
+    {
+        public static bool Ask(IWin32Window owner, string summary, string detail, out string mode, out string relocateDir)
+        {
+            mode = "abort";
+            relocateDir = null;
+
+            using (var dlg = new Form
+            {
+                Text = "⚠ 撤销树冲突检测",
+                ClientSize = new Size(520, 290),
+                StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false
+            })
+            {
+                UiTheme.ApplyFormBase(dlg);
+                var lblHead = new Label
+                {
+                    Location = new Point(16, 14),
+                    Size = new Size(488, 40),
+                    Font = UiTheme.FontBold(9.6F),
+                    ForeColor = UiTheme.Warning,
+                    Text = string.IsNullOrEmpty(summary) ? "检测到目标文件状态与操作记录不一致：" : summary
+                };
+                var txtDetail = new TextBox
+                {
+                    Location = new Point(16, 58),
+                    Size = new Size(488, 124),
+                    Multiline = true,
+                    ReadOnly = true,
+                    ScrollBars = ScrollBars.Vertical,
+                    BackColor = Color.White,
+                    Font = UiTheme.FontRegular(8.8F),
+                    Text = string.IsNullOrEmpty(detail) ? "请确认处理冲突文件的方式，避免误覆盖外部最新修改。" : detail
+                };
+                var lblTip = new Label
+                {
+                    Location = new Point(16, 190),
+                    Size = new Size(488, 34),
+                    Font = UiTheme.FontRegular(8.3F),
+                    ForeColor = UiTheme.TextSub,
+                    Text = "•「恢复到别的位置」会把冲突项安全转存到你指定的新文件夹，不覆盖现有磁盘文件。"
+                };
+
+                string pickedMode = "abort";
+                string pickedRelocate = null;
+
+                var btnRelocate = UiTheme.CreateButton("📁 恢复到别的位置…", 16, 238, 152, 34, UiTheme.Primary, Color.White, true);
+                btnRelocate.Click += (s, e) =>
+                {
+                    string dir = FolderPicker.PickFolder("选择冲突文件恢复保存的目标目录");
+                    if (string.IsNullOrEmpty(dir)) return;
+                    pickedMode = "relocate";
+                    pickedRelocate = dir;
+                    dlg.DialogResult = DialogResult.OK;
+                    dlg.Close();
+                };
+
+                var btnSkip = UiTheme.CreateButton("跳过冲突项", 176, 238, 100, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+                btnSkip.Click += (s, e) => { pickedMode = "skip"; dlg.DialogResult = DialogResult.OK; dlg.Close(); };
+
+                var btnForce = UiTheme.CreateButton("强制覆盖", 284, 238, 96, 34, UiTheme.DangerSoft, UiTheme.Danger, false);
+                btnForce.Click += (s, e) => { pickedMode = "force"; dlg.DialogResult = DialogResult.OK; dlg.Close(); };
+
+                var btnCancel = UiTheme.CreateButton("取消操作", 392, 238, 112, 34, UiTheme.BtnNeutral, UiTheme.TextSub, false);
+                btnCancel.Click += (s, e) => { dlg.DialogResult = DialogResult.Cancel; dlg.Close(); };
+
+                dlg.Controls.AddRange(new Control[] { lblHead, txtDetail, lblTip, btnRelocate, btnSkip, btnForce, btnCancel });
+                var dr = owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
+                if (dr != DialogResult.OK) return false;
+                mode = pickedMode;
+                relocateDir = pickedRelocate;
+                return true;
+            }
+        }
+    }
 }

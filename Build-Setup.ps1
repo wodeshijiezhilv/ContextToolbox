@@ -1,4 +1,4 @@
-#requires -version 5.1
+﻿#requires -version 5.1
 <#
   Build-Setup.ps1 — 一键编译并打包 右键菜单工具箱（ContextToolbox）
   产物：

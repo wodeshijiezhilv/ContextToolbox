@@ -13,13 +13,60 @@ namespace ContextToolbox
     internal class UndoTreeStore
     {
         readonly object _dbLock = new object();
+        readonly object _suppressLock = new object();
+        readonly Dictionary<string, long> _suppressedPaths = new Dictionary<string, long>(StringComparer.Ordinal);
         readonly Action<string> _log;
         long _undoableCacheTick;
         bool _undoableCacheVal;
+        long _redoableCacheTick;
+        bool _redoableCacheVal;
 
         public bool Available { get; private set; }
         public string ProbeError { get; private set; }
         public string SqliteVersion { get; private set; }
+
+        public void InvalidateHookCaches()
+        {
+            _undoableCacheTick = 0;
+            _redoableCacheTick = 0;
+        }
+
+        public void SuppressPath(string path, int durationMs)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            string pk = FileFingerprint.PathKey(path);
+            if (string.IsNullOrEmpty(pk)) return;
+            long until = FileFingerprint.NowUnixMs() + Math.Max(1000, durationMs);
+            lock (_suppressLock)
+            {
+                _suppressedPaths[pk] = until;
+                if (_suppressedPaths.Count > 512)
+                {
+                    long now = FileFingerprint.NowUnixMs();
+                    var expired = new List<string>();
+                    foreach (var kv in _suppressedPaths)
+                        if (kv.Value < now) expired.Add(kv.Key);
+                    foreach (string k in expired) _suppressedPaths.Remove(k);
+                }
+            }
+        }
+
+        public bool IsPathSuppressed(string path)
+        {
+            string pk = FileFingerprint.PathKey(path);
+            if (string.IsNullOrEmpty(pk)) return false;
+            long now = FileFingerprint.NowUnixMs();
+            lock (_suppressLock)
+            {
+                long until;
+                if (_suppressedPaths.TryGetValue(pk, out until))
+                {
+                    if (until >= now) return true;
+                    _suppressedPaths.Remove(pk);
+                }
+            }
+            return false;
+        }
 
         public bool HasUndoableNodeCached()
         {
@@ -37,7 +84,7 @@ namespace ContextToolbox
                         {
                             long cnt = db.QueryScalarInt64(
                                 "SELECT COUNT(1) FROM operations WHERE undoable = 1 AND state IN ('applied','partially_applied') " +
-                                "AND id = CAST(COALESCE((SELECT value FROM meta WHERE key='head_op_id'),'0') AS INTEGER);");
+                                "AND id = CAST(COALESCE((SELECT value FROM meta WHERE key='current_op_id'),'0') AS INTEGER);");
                             val = cnt > 0;
                         }
                     }
@@ -51,6 +98,50 @@ namespace ContextToolbox
             catch { val = false; }
             _undoableCacheVal = val;
             _undoableCacheTick = now;
+            return val;
+        }
+
+        public bool HasRedoableNodeCached()
+        {
+            if (!Available) return false;
+            long now = Environment.TickCount;
+            if (unchecked(now - _redoableCacheTick) < 1500) return _redoableCacheVal;
+            bool val = false;
+            try
+            {
+                if (Monitor.TryEnter(_dbLock, 20))
+                {
+                    try
+                    {
+                        using (var db = SqliteDb.Open(UndoTreeSchema.DbPath, true))
+                        {
+                            long? curOp = ReadMetaInt64(db, "current_op_id");
+                            if (curOp.HasValue)
+                            {
+                                long cnt = db.QueryScalarInt64(string.Format(
+                                    "SELECT COUNT(1) FROM operations c " +
+                                    "JOIN operations p ON c.id = p.last_child_id " +
+                                    "WHERE p.id = {0} AND c.state IN ('undone','partially_undone');", curOp.Value));
+                                val = cnt > 0;
+                            }
+                            else
+                            {
+                                long cnt = db.QueryScalarInt64(
+                                    "SELECT COUNT(1) FROM operations WHERE parent_id IS NULL AND state IN ('undone','partially_undone');");
+                                val = cnt > 0;
+                            }
+                        }
+                    }
+                    finally { Monitor.Exit(_dbLock); }
+                }
+                else
+                {
+                    return _redoableCacheVal;
+                }
+            }
+            catch { val = false; }
+            _redoableCacheVal = val;
+            _redoableCacheTick = now;
             return val;
         }
 
@@ -418,6 +509,8 @@ namespace ContextToolbox
 
                         foreach (var sp in specs)
                         {
+                            SuppressPath(sp.Src, 20000);
+                            SuppressPath(sp.Dst, 20000);
                             long itemId = InsertItem(db, opId, sp.Seq, sp.Action, sp.IsDir, sp.Src, sp.Dst, sp.SrcFp, sp.DstBeforeFp, nowMs);
                             if (sp.DstBeforeFp != null && sp.DstBeforeFp.Exists && !sp.DstBeforeFp.IsDir
                                 && (sp.Action == "copy" || sp.Action == "move"))
@@ -777,6 +870,7 @@ namespace ContextToolbox
                     string planFile = Path.Combine(UndoTreeSchema.PlansDir, "plan_" + opUuid + ".jsonl");
                     try { if (File.Exists(planFile)) File.Delete(planFile); } catch { }
                     try { if (File.Exists(manifestPath)) File.Delete(manifestPath); } catch { }
+                    InvalidateHookCaches();
 
                     return new UndoExecResult
                     {
@@ -868,6 +962,7 @@ namespace ContextToolbox
                         {
                             try
                             {
+                                SuppressPath(it.SrcPath, 10000);
                                 VaultManager.MoveToVault(it.SrcPath, it.BeforeVaultPath);
                                 UpdateVaultState(db, it.Id, "before_image", "active", ts);
                                 UpdateItemAfterForward(db, it.Id, "done", null, "none", null, null, ts);
@@ -900,6 +995,7 @@ namespace ContextToolbox
                         }
                         InsertEvent(db, opId, null, ts, "delete_to_vault", string.Format("done={0}, fail={1}", ok, fail));
                     });
+                    InvalidateHookCaches();
 
                     return new UndoExecResult
                     {
@@ -915,6 +1011,11 @@ namespace ContextToolbox
 
         public UndoExecResult UndoCurrent(ConflictResolutionMode mode)
         {
+            return UndoCurrent(mode, null);
+        }
+
+        public UndoExecResult UndoCurrent(ConflictResolutionMode mode, string relocateDir)
+        {
             if (!Available) return new UndoExecResult { Message = "撤销树未就绪" };
             lock (_dbLock)
             {
@@ -929,12 +1030,19 @@ namespace ContextToolbox
                     if (node.Kind == "barrier" || node.State == "barrier" || node.State == "expired" || !node.Undoable)
                         return new UndoExecResult { Message = string.Format("节点 #{0}（{1}）不可撤销：{2}", node.Id, node.State, node.Title) };
 
-                    return UndoSingleNode(db, node, mode);
+                    var res = UndoSingleNode(db, node, mode, relocateDir);
+                    InvalidateHookCaches();
+                    return res;
                 }
             }
         }
 
         public UndoExecResult RedoNext(ConflictResolutionMode mode)
+        {
+            return RedoNext(mode, null);
+        }
+
+        public UndoExecResult RedoNext(ConflictResolutionMode mode, string relocateDir)
         {
             if (!Available) return new UndoExecResult { Message = "撤销树未就绪" };
             lock (_dbLock)
@@ -963,12 +1071,19 @@ namespace ContextToolbox
                     if (target == null || target.State == "expired" || target.State == "barrier")
                         return new UndoExecResult { Message = "目标重做节点不可用或已过期。" };
 
-                    return RedoSingleNode(db, target, mode);
+                    var res = RedoSingleNode(db, target, mode, relocateDir);
+                    InvalidateHookCaches();
+                    return res;
                 }
             }
         }
 
         public UndoExecResult JumpToNode(long targetOpId, ConflictResolutionMode mode)
+        {
+            return JumpToNode(targetOpId, mode, null);
+        }
+
+        public UndoExecResult JumpToNode(long targetOpId, ConflictResolutionMode mode, string relocateDir)
         {
             if (!Available) return new UndoExecResult { Message = "撤销树未就绪" };
             lock (_dbLock)
@@ -1009,16 +1124,17 @@ namespace ContextToolbox
                     int steps = 0;
                     for (int i = curAnc.Count - 1; i >= lcaLen; i--)
                     {
-                        var r = UndoSingleNode(db, curAnc[i], mode);
+                        var r = UndoSingleNode(db, curAnc[i], mode, relocateDir);
                         if (!r.Success) return r;
                         steps++;
                     }
                     for (int i = lcaLen; i < targetAnc.Count; i++)
                     {
-                        var r = RedoSingleNode(db, targetAnc[i], mode);
+                        var r = RedoSingleNode(db, targetAnc[i], mode, relocateDir);
                         if (!r.Success) return r;
                         steps++;
                     }
+                    InvalidateHookCaches();
 
                     return new UndoExecResult
                     {
@@ -1030,7 +1146,7 @@ namespace ContextToolbox
             }
         }
 
-        UndoExecResult UndoSingleNode(SqliteDb db, UndoOpNode node, ConflictResolutionMode mode)
+        UndoExecResult UndoSingleNode(SqliteDb db, UndoOpNode node, ConflictResolutionMode mode, string relocateDir)
         {
             var items = QueryItemsForOp(db, node.Id);
             items.Sort((a, b) => b.Seq.CompareTo(a.Seq)); // 逆序
@@ -1076,6 +1192,9 @@ namespace ContextToolbox
                 long ts = FileFingerprint.NowUnixMs();
                 foreach (var it in toUndo)
                 {
+                    SuppressPath(it.SrcPath, 10000);
+                    SuppressPath(it.DstPath, 10000);
+
                     if (mode == ConflictResolutionMode.SkipConflicts)
                     {
                         string reason = CheckUndoItemConflict(it, toUndo);
@@ -1089,6 +1208,19 @@ namespace ContextToolbox
 
                     try
                     {
+                        if (mode == ConflictResolutionMode.Relocate && !string.IsNullOrEmpty(relocateDir))
+                        {
+                            string conflictReason = CheckUndoItemConflict(it, toUndo);
+                            if (!string.IsNullOrEmpty(conflictReason))
+                            {
+                                string savedTo = ExecuteUndoItemRelocate(db, node, it, relocateDir, ts, expiresAt);
+                                UpdateItemStateOnly(db, it.Id, "undone", "relocated", savedTo, ts);
+                                InsertEvent(db, node.Id, it.Id, ts, "relocate", "冲突转存至：" + savedTo);
+                                undoneCount++;
+                                continue;
+                            }
+                        }
+
                         ExecuteUndoItemFs(db, node, it, mode == ConflictResolutionMode.Force, ts, expiresAt);
                         UpdateItemStateOnly(db, it.Id, "undone", null, null, ts);
                         undoneCount++;
@@ -1127,12 +1259,12 @@ namespace ContextToolbox
                 ConflictReason = lastErr,
                 AffectedItems = undoneCount,
                 Message = skippedOrConflict == 0
-                    ? string.Format("✔ 已撤销 #{0}（{1}）", node.Id, node.Title)
+                    ? (mode == ConflictResolutionMode.Relocate ? string.Format("✔ 已撤销 #{0}（冲突项已转存至：{1}）", node.Id, relocateDir) : string.Format("✔ 已撤销 #{0}（{1}）", node.Id, node.Title))
                     : string.Format("部分撤销 #{0}：成功 {1} 项，跳过/冲突 {2} 项", node.Id, undoneCount, skippedOrConflict)
             };
         }
 
-        UndoExecResult RedoSingleNode(SqliteDb db, UndoOpNode node, ConflictResolutionMode mode)
+        UndoExecResult RedoSingleNode(SqliteDb db, UndoOpNode node, ConflictResolutionMode mode, string relocateDir)
         {
             var items = QueryItemsForOp(db, node.Id);
             items.Sort((a, b) => a.Seq.CompareTo(b.Seq)); // 正序
@@ -1175,6 +1307,9 @@ namespace ContextToolbox
                 long ts = FileFingerprint.NowUnixMs();
                 foreach (var it in toRedo)
                 {
+                    SuppressPath(it.SrcPath, 10000);
+                    SuppressPath(it.DstPath, 10000);
+
                     if (mode == ConflictResolutionMode.SkipConflicts)
                     {
                         string reason = CheckRedoItemConflict(it);
@@ -1188,6 +1323,19 @@ namespace ContextToolbox
 
                     try
                     {
+                        if (mode == ConflictResolutionMode.Relocate && !string.IsNullOrEmpty(relocateDir))
+                        {
+                            string conflictReason = CheckRedoItemConflict(it);
+                            if (!string.IsNullOrEmpty(conflictReason))
+                            {
+                                string savedTo = ExecuteRedoItemRelocate(db, it, relocateDir, ts);
+                                UpdateItemStateOnly(db, it.Id, "done", "relocated", savedTo, ts);
+                                InsertEvent(db, node.Id, it.Id, ts, "relocate", "重做冲突转存至：" + savedTo);
+                                redoneCount++;
+                                continue;
+                            }
+                        }
+
                         ExecuteRedoItemFs(db, it, mode == ConflictResolutionMode.Force, ts);
                         UpdateItemStateOnly(db, it.Id, "done", null, null, ts);
                         redoneCount++;
@@ -1227,7 +1375,7 @@ namespace ContextToolbox
                 ConflictReason = lastErr,
                 AffectedItems = redoneCount,
                 Message = skippedOrConflict == 0
-                    ? string.Format("✔ 已重做 #{0}（{1}）", node.Id, node.Title)
+                    ? (mode == ConflictResolutionMode.Relocate ? string.Format("✔ 已重做 #{0}（冲突项已转存至：{1}）", node.Id, relocateDir) : string.Format("✔ 已重做 #{0}（{1}）", node.Id, node.Title))
                     : string.Format("部分重做 #{0}：成功 {1} 项，跳过/冲突 {2} 项", node.Id, redoneCount, skippedOrConflict)
             };
         }
@@ -2270,6 +2418,7 @@ namespace ContextToolbox
                         }
                         InsertEvent(db, opId, null, finTs, "batch_finish", string.Format("done={0}, fail={1}", ok, fail));
                     });
+                    InvalidateHookCaches();
 
                     return new UndoExecResult
                     {
@@ -2279,6 +2428,211 @@ namespace ContextToolbox
                             ? string.Format("✔ 完成 {0} 项操作（已记入撤销树 #{1}）", ok, opId)
                             : string.Format("已完成 {0} 项，失败 {1} 项：{2}", ok, fail, lastErr)
                     };
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------- 冲突转存（恢复到别的位置）& 外部变更屏障
+
+        static string BuildUniqueRelocateTarget(string relocateDir, string origPath)
+        {
+            Directory.CreateDirectory(relocateDir);
+            string baseName = Path.GetFileName((origPath ?? "").TrimEnd('\\'));
+            if (string.IsNullOrEmpty(baseName)) baseName = "restored_item";
+            string cand = Path.Combine(relocateDir, baseName);
+            if (!File.Exists(cand) && !Directory.Exists(cand)) return cand;
+
+            string stem = Path.GetFileNameWithoutExtension(baseName);
+            string ext = Path.GetExtension(baseName);
+            for (int i = 1; i < 9999; i++)
+            {
+                string next = Path.Combine(relocateDir, string.Format("{0}_恢复{1}{2}", stem, i, ext));
+                if (!File.Exists(next) && !Directory.Exists(next)) return next;
+            }
+            return Path.Combine(relocateDir, stem + "_" + Guid.NewGuid().ToString("N").Substring(0, 6) + ext);
+        }
+
+        string ExecuteUndoItemRelocate(SqliteDb db, UndoOpNode node, UndoOpItem it, string relocateDir, long ts, long expiresAt)
+        {
+            string savedPath = "";
+            if (it.Action == "copy")
+            {
+                if (it.DstBeforeExists && !string.IsNullOrEmpty(it.BeforeVaultPath) && (File.Exists(it.BeforeVaultPath) || Directory.Exists(it.BeforeVaultPath)))
+                {
+                    savedPath = BuildUniqueRelocateTarget(relocateDir, it.DstPath);
+                    SuppressPath(savedPath, 10000);
+                    VaultManager.RestoreFromVault(it.BeforeVaultPath, savedPath, false);
+                    UpdateVaultState(db, it.Id, "before_image", "restored", ts);
+                }
+                else if (File.Exists(it.DstPath) || Directory.Exists(it.DstPath))
+                {
+                    savedPath = BuildUniqueRelocateTarget(relocateDir, it.DstPath);
+                    SuppressPath(savedPath, 10000);
+                    VaultManager.RestoreFromVault(it.DstPath, savedPath, false);
+                }
+            }
+            else if (it.Action == "move" || it.Action == "rename")
+            {
+                if (File.Exists(it.DstPath) || Directory.Exists(it.DstPath))
+                {
+                    savedPath = BuildUniqueRelocateTarget(relocateDir, it.SrcPath);
+                    SuppressPath(savedPath, 10000);
+                    VaultManager.RestoreFromVault(it.DstPath, savedPath, false);
+                }
+                if (it.DstBeforeExists && !string.IsNullOrEmpty(it.BeforeVaultPath) && (File.Exists(it.BeforeVaultPath) || Directory.Exists(it.BeforeVaultPath)))
+                {
+                    string extra = BuildUniqueRelocateTarget(relocateDir, it.DstPath);
+                    SuppressPath(extra, 10000);
+                    VaultManager.RestoreFromVault(it.BeforeVaultPath, extra, false);
+                    UpdateVaultState(db, it.Id, "before_image", "restored", ts);
+                    if (string.IsNullOrEmpty(savedPath)) savedPath = extra;
+                }
+            }
+            else if (it.Action == "delete")
+            {
+                if (!string.IsNullOrEmpty(it.BeforeVaultPath) && (File.Exists(it.BeforeVaultPath) || Directory.Exists(it.BeforeVaultPath)))
+                {
+                    savedPath = BuildUniqueRelocateTarget(relocateDir, it.SrcPath);
+                    SuppressPath(savedPath, 10000);
+                    VaultManager.RestoreFromVault(it.BeforeVaultPath, savedPath, false);
+                    UpdateVaultState(db, it.Id, "before_image", "restored", ts);
+                }
+            }
+            return savedPath;
+        }
+
+        string ExecuteRedoItemRelocate(SqliteDb db, UndoOpItem it, string relocateDir, long ts)
+        {
+            string savedPath = "";
+            if (it.Action == "copy" && !string.IsNullOrEmpty(it.AfterVaultPath) && (File.Exists(it.AfterVaultPath) || Directory.Exists(it.AfterVaultPath)))
+            {
+                savedPath = BuildUniqueRelocateTarget(relocateDir, it.DstPath);
+                SuppressPath(savedPath, 10000);
+                VaultManager.RestoreFromVault(it.AfterVaultPath, savedPath, false);
+                UpdateVaultState(db, it.Id, "after_image", "restored", ts);
+            }
+            else if ((it.Action == "move" || it.Action == "rename") && (File.Exists(it.SrcPath) || Directory.Exists(it.SrcPath)))
+            {
+                savedPath = BuildUniqueRelocateTarget(relocateDir, it.DstPath);
+                SuppressPath(savedPath, 10000);
+                VaultManager.RestoreFromVault(it.SrcPath, savedPath, false);
+            }
+            return savedPath;
+        }
+
+        public static bool IsIgnoredExternalChangePath(string fullPath)
+        {
+            if (string.IsNullOrEmpty(fullPath)) return true;
+            string low = fullPath.ToLowerInvariant();
+            if (low.Contains(".contexttoolboxvault") || low.Contains("\\undo_tree.db") || low.Contains("\\toolbox_audit.db")) return true;
+            string name = Path.GetFileName(low);
+            if (string.IsNullOrEmpty(name)) return true;
+            if (name.StartsWith("~$") || name == "desktop.ini" || name == "thumbs.db"
+                || name.EndsWith(".tmp") || name.EndsWith(".part") || name.EndsWith(".crdownload") || name.EndsWith(".tbpart"))
+                return true;
+            return false;
+        }
+
+        public List<string> GetWatchedDirectories(int maxDirs = 24)
+        {
+            var dirs = new List<string>();
+            if (!Available) return dirs;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            lock (_dbLock)
+            {
+                using (var db = OpenRw())
+                {
+                    long? curOp = ReadMetaInt64(db, "current_op_id");
+                    if (!curOp.HasValue) return dirs;
+                    var chain = GetAncestorChainRootToNode(db, curOp.Value);
+                    for (int i = chain.Count - 1; i >= 0 && dirs.Count < maxDirs; i--)
+                    {
+                        var op = chain[i];
+                        if (op.Kind == "barrier" || op.State == "barrier" || (op.State != "applied" && op.State != "partially_applied")) continue;
+                        foreach (var it in QueryItemsForOp(db, op.Id))
+                        {
+                            foreach (string p in new[] { it.DstPath, it.SrcPath })
+                            {
+                                if (string.IsNullOrEmpty(p)) continue;
+                                try
+                                {
+                                    string d = Path.GetDirectoryName(p.TrimEnd('\\'));
+                                    if (!string.IsNullOrEmpty(d) && Directory.Exists(d) && seen.Add(d))
+                                    {
+                                        dirs.Add(d);
+                                        if (dirs.Count >= maxDirs) return dirs;
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+                }
+            }
+            return dirs;
+        }
+
+        public bool InsertExternalBarrierIfImpacted(string fullPath, string changeKind, out string barrierMsg)
+        {
+            barrierMsg = null;
+            if (!Available || IsIgnoredExternalChangePath(fullPath)) return false;
+            if (IsPathSuppressed(fullPath)) return false;
+
+            string pk = FileFingerprint.PathKey(fullPath);
+            if (string.IsNullOrEmpty(pk)) return false;
+
+            lock (_dbLock)
+            {
+                using (var db = OpenRw())
+                {
+                    long? curOp = ReadMetaInt64(db, "current_op_id");
+                    if (!curOp.HasValue) return false;
+                    var curNode = QueryNodeById(db, curOp.Value);
+                    if (curNode == null || curNode.Kind == "barrier" || curNode.State == "barrier" || !curNode.Undoable)
+                        return false;
+
+                    var chain = GetAncestorChainRootToNode(db, curOp.Value);
+                    var activeIds = new List<string>();
+                    foreach (var n in chain)
+                    {
+                        if (n.State == "applied" || n.State == "partially_applied")
+                            activeIds.Add(n.Id.ToString());
+                    }
+                    if (activeIds.Count == 0) return false;
+
+                    bool impacted = false;
+                    string sql = "SELECT dst_path_key, src_path_key FROM items WHERE state='done' AND op_id IN (" + string.Join(",", activeIds.ToArray()) + ");";
+                    using (var st = db.Prepare(sql))
+                    {
+                        while (st.Step())
+                        {
+                            string dk = st.GetText(0) ?? "";
+                            string sk = st.GetText(1) ?? "";
+                            if ((!string.IsNullOrEmpty(dk) && (pk == dk || pk.StartsWith(dk + "\\", StringComparison.Ordinal)))
+                                || (!string.IsNullOrEmpty(sk) && (pk == sk || pk.StartsWith(sk + "\\", StringComparison.Ordinal))))
+                            {
+                                impacted = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!impacted) return false;
+
+                    long now = FileFingerprint.NowUnixMs();
+                    string title = "⚠ 外部变更屏障：" + Path.GetFileName(fullPath);
+                    long barrierId = 0;
+                    db.RunInTransaction(() =>
+                    {
+                        barrierId = InsertOperation(db, Guid.NewGuid().ToString("N"), curNode.Id, "barrier", title,
+                            fullPath, "external", "barrier", false, "FsWatcher", 0, 0, now);
+                        SetMeta(db, "current_op_id", barrierId.ToString(), now);
+                        SetParentLastChild(db, curNode.Id, barrierId, now);
+                        InsertEvent(db, barrierId, null, now, "external_barrier", (changeKind ?? "Modified") + ": " + fullPath);
+                    });
+                    InvalidateHookCaches();
+                    barrierMsg = string.Format("检测到历史路径发生外部改动（{0}），已插入屏障节点 #{1}", Path.GetFileName(fullPath), barrierId);
+                    return true;
                 }
             }
         }

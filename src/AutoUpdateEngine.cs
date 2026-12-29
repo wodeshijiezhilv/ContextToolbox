@@ -1,4 +1,4 @@
-// AutoUpdateEngine.cs
+﻿// AutoUpdateEngine.cs
 // 右键菜单工具箱 — 统一语义化版本号、GitHub Releases 联网检查、SHA-256 强制校验与无损热覆盖升级引擎
 using System;
 using System.Collections.Generic;
@@ -17,15 +17,15 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("右键菜单工具箱 (ContextToolbox)")]
 [assembly: AssemblyProduct("ContextToolbox")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
 
 namespace ContextToolbox
 {
     internal static class AppVersionInfo
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
         public const string RepoOwner = "wodeshijiezhilv";
         public const string RepoName = "ContextToolbox";
 

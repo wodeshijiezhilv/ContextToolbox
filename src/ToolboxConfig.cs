@@ -1,4 +1,4 @@
-﻿// ToolboxConfig.cs
+// ToolboxConfig.cs
 // 右键菜单工具箱（ContextToolbox）统一分层配置与双泳道任务模型
 // 设计原则：
 //   1. settings.json（无敏感信息）：模块开关、热键、FFmpeg、短链模式、代理、界面偏好
@@ -242,6 +242,7 @@ namespace ContextToolbox
             new TopMenuActionDef { Id = "dirlist",      DefaultLabel = "📊 生成目录清单",        Module = "quick",    Args = "--dirlist \"%1\"",               BgArgs = "--dirlist \"%V\"",  OnDirs = true, OnDirBg = true },
             new TopMenuActionDef { Id = "aipack",       DefaultLabel = "📦 项目 AI 打包",        Module = "quick",    Args = "--ai-pack \"%1\"",               BgArgs = "--ai-pack \"%V\"",  OnDirs = true, OnDirBg = true },
             new TopMenuActionDef { Id = "imgobf",       DefaultLabel = "🖼 图片混淆 / 解混淆",   Module = "quick",    Args = "--img-obf \"%1\"",               BgArgs = "--img-obf \"%V\"",  OnFiles = true, OnDirs = true, OnDirBg = true },
+            new TopMenuActionDef { Id = "dev_transfer", DefaultLabel = "📦 大文件切片与设备直传", Module = "quick",   Args = "--split-send \"%1\"",            BgArgs = "--receive",         OnFiles = true, OnDirBg = true, OnDesktopBg = true },
             new TopMenuActionDef { Id = "proxy_launch", DefaultLabel = "🌐 走当前代理启动",      Module = "quick",    Args = "--proxy-launch \"%1\"",          OnFiles = true },
             new TopMenuActionDef { Id = "proxy_hub",    DefaultLabel = "🌐 代理与资源中心",      Module = "core",     Args = "--proxy-hub",                    OnDirBg = true, OnDesktopBg = true },
             new TopMenuActionDef { Id = "undo_last",    DefaultLabel = "↩ 一键撤销上次传输",    Module = "fastcopy", Args = "--undo",                         OnDirBg = true, OnDesktopBg = true },

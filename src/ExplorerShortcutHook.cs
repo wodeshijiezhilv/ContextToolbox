@@ -108,9 +108,11 @@ namespace ContextToolbox
         volatile bool _enabled;
 
         public Func<bool> HasPendingFastCopyUndo;
+        public Func<bool> HasPendingFastCopyRedo;
         public Action<bool> OnExplorerCopyOrCut; // isCut
         public Action OnExplorerPaste;
         public Action OnExplorerUndo;
+        public Action OnExplorerRedo;
 
         public bool IsInstalled { get { return _hookId != IntPtr.Zero; } }
 
@@ -192,7 +194,7 @@ namespace ContextToolbox
                     if (info.dwExtraInfo != SelfInjectMagicPtr)
                     {
                         uint vk = info.vkCode;
-                        if ((vk == 'C' || vk == 'X' || vk == 'V' || vk == 'Z') && IsPureCtrlPressed())
+                        if ((vk == 'C' || vk == 'X' || vk == 'V' || vk == 'Z' || vk == 'Y') && IsPureCtrlPressed())
                         {
                             if (IsExplorerFileListFocused())
                             {
@@ -217,6 +219,15 @@ namespace ContextToolbox
                                     if (HasPendingFastCopyUndo != null && HasPendingFastCopyUndo() && OnExplorerUndo != null)
                                     {
                                         OnExplorerUndo();
+                                        return (IntPtr)1;
+                                    }
+                                }
+                                else if (vk == 'Y')
+                                {
+                                    // 仅当工具箱撤销树存在活跃可重做子节点时接管，否则放行给系统原生重做
+                                    if (HasPendingFastCopyRedo != null && HasPendingFastCopyRedo() && OnExplorerRedo != null)
+                                    {
+                                        OnExplorerRedo();
                                         return (IntPtr)1;
                                     }
                                 }

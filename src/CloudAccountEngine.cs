@@ -140,7 +140,7 @@ namespace ContextToolbox
 
     internal static class CloudAccountStore
     {
-        public const string DefaultBrokerUrl = "https://auth.wodeshijiezhilu.cc.cd";
+        public const string DefaultBrokerUrl = "";
         static readonly object SyncLock = new object();
 
         public static string FilePath
@@ -459,6 +459,8 @@ namespace ContextToolbox
             string u = (raw ?? "").Trim().TrimEnd('/');
             if (string.IsNullOrEmpty(u)) u = CloudAccountStore.Load().AuthBrokerUrl;
             if (string.IsNullOrEmpty(u)) u = CloudAccountStore.DefaultBrokerUrl;
+            if (string.IsNullOrEmpty(u))
+                throw new Exception("请先填写 OAuth Auth 中转服务地址（如自建 Cloudflare Auth Broker HTTPS 地址）。");
             if (!u.Contains("://")) u = "https://" + u;
             Uri uri;
             if (!Uri.TryCreate(u, UriKind.Absolute, out uri) || (uri.Scheme != "https" && !IsLoopback(uri.Host)))

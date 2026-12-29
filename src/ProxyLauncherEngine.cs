@@ -1,4 +1,4 @@
-// ProxyLauncherEngine.cs
+﻿// ProxyLauncherEngine.cs
 // 智能代理端口自动嗅探 + 万能代理化启动器（零 DLL 注入，兼容 V2rayN / Throne / Clash）
 //   - 三层自动识别：Windows 系统代理注册表 -> 活跃代理进程优先端口探测 -> 常用端口池探测
 //   - 注入全套 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY + NO_PROXY 白名单

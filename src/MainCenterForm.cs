@@ -1,4 +1,4 @@
-﻿// MainCenterForm.cs
+// MainCenterForm.cs
 // 右键菜单工具箱（ContextToolbox）四页签一站式控制中心：
 //   Tab 1 [📥 双泳道传输队列]  ：左侧本地 FastCopy 磁盘泳道 + 右侧 Altare 云端泳道，互不阻塞、统一监控与操控
 //   Tab 2 [☁ Altare 云端管理] ：10GB 空间配额、原文件名还原、FFmpeg 压缩选项、复制/续签链接、试播、批量删除、清理残片
@@ -986,7 +986,21 @@ namespace ContextToolbox
             var btnCopyPathNow = UiTheme.CreateButton("📋 复制路径", 248, 102, 102, 28, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             btnCopyPathNow.Click += (s, e) => { if (UiTheme.CopyTextSafe(_txtToolTarget.Text.Trim())) btnCopyPathNow.Text = "✔ 已复制"; };
 
-            cardUnlock.Controls.AddRange(new Control[] { lblUH, lblUS, _txtToolTarget, btnPickF, btnPickD, btnOpenUnlocker, btnHashNow, btnCopyPathNow });
+            var btnSplitTransfer = UiTheme.CreateButton("📦 大文件切片与设备直传", 360, 102, 184, 28, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            btnSplitTransfer.Click += (s, e) =>
+            {
+                string t = (_txtToolTarget.Text ?? "").Trim().Trim('"');
+                using (var f = new LargeFileTransferForm(File.Exists(t) ? t : null, 0)) f.ShowDialog(this);
+            };
+
+            var btnRecvTransfer = UiTheme.CreateButton("📥 B机接收/自动合并", 552, 102, 152, 28, UiTheme.SuccessSoft, UiTheme.Success, true);
+            btnRecvTransfer.Click += (s, e) =>
+            {
+                string t = (_txtToolTarget.Text ?? "").Trim().Trim('"');
+                using (var f = new LargeFileTransferForm(File.Exists(t) ? t : null, 2)) f.ShowDialog(this);
+            };
+
+            cardUnlock.Controls.AddRange(new Control[] { lblUH, lblUS, _txtToolTarget, btnPickF, btnPickD, btnOpenUnlocker, btnHashNow, btnCopyPathNow, btnSplitTransfer, btnRecvTransfer });
 
             // 批量整理与专项实用工具快捷卡（合入 DIY右键菜单 6 大实用工具）
             var cardBatch = new Panel
@@ -1905,23 +1919,21 @@ namespace ContextToolbox
                 {
                     if (resp != null && resp.HasConflict)
                     {
-                        var r = MessageBox.Show(
-                            (resp.Message ?? "检测到文件状态与操作记录不一致") + "\r\n\r\n" +
-                            (resp.ConflictDetail ?? "") + "\r\n\r\n" +
-                            "请选择冲突解决策略：\r\n" +
-                            "  [是(Y)] 跳过冲突项，安全继续其余文件\r\n" +
-                            "  [否(N)] 强制覆盖并继续执行\r\n" +
-                            "  [取消]  保持现状，不修改磁盘文件",
-                            "安全冲突检测", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-                        if (r == DialogResult.Cancel)
+                        string mode, relocateDir;
+                        if (!UndoConflictPrompt.Ask(this, resp.Message, resp.ConflictDetail, out mode, out relocateDir))
                         {
                             _lblHistStatus.Text = "已取消存在冲突的操作。";
                             return;
                         }
-                        string mode = (r == DialogResult.No) ? "force" : "skip";
                         ThreadPool.QueueUserWorkItem(__ =>
                         {
-                            var r2 = DaemonClient.SendRequest(new DaemonCommand { Action = action, OpId = opId, Mode = mode }, true);
+                            var r2 = DaemonClient.SendRequest(new DaemonCommand
+                            {
+                                Action = action,
+                                OpId = opId,
+                                Mode = mode,
+                                RelocateDir = relocateDir
+                            }, true);
                             UiInvoke(() =>
                             {
                                 ModernDialog.Show(this, (r2 != null && r2.Ok) ? okTitle : "执行提示",

@@ -1,4 +1,4 @@
-﻿// Program.cs
+// Program.cs
 // 右键菜单工具箱（ContextToolbox）统一路由入口
 // 支持命令：
 //   --daemon               : 启动单实例统一系统托盘守护（双泳道队列 + Alt+C/X/V 热键）
@@ -76,9 +76,12 @@ namespace ContextToolbox
                 else if (!endOfFlags && low == "--dirlist") mode = "dirlist";
                 else if (!endOfFlags && low == "--ai-pack") mode = "ai-pack";
                 else if (!endOfFlags && low == "--img-obf") mode = "img-obf";
+                else if (!endOfFlags && low == "--split-send") mode = "split-send";
+                else if (!endOfFlags && low == "--receive") mode = "receive";
                 else if (!endOfFlags && low == "--proxy-launch") mode = "proxy-launch";
                 else if (!endOfFlags && low == "--proxy-hub") mode = "proxy-hub";
                 else if (!endOfFlags && low == "--undo") mode = "undo";
+                else if (!endOfFlags && low == "--redo") mode = "redo";
                 else if (!endOfFlags && low == "--settings-topmenu") mode = "settings-topmenu";
                 else if (!endOfFlags && low == "--settings-hotkeys") mode = "settings-hotkeys";
                 else if (!endOfFlags && (low == "--settings-sync" || low == "--account")) mode = "settings-sync";
@@ -244,6 +247,16 @@ namespace ContextToolbox
                 Application.Run(new ImageObfuscatorForm(targets));
                 return;
             }
+            if (mode == "split-send")
+            {
+                Application.Run(new LargeFileTransferForm(targets.Count > 0 ? targets[0] : null, 1));
+                return;
+            }
+            if (mode == "receive")
+            {
+                Application.Run(new LargeFileTransferForm(targets.Count > 0 ? targets[0] : null, 2));
+                return;
+            }
             if (mode == "proxy-launch")
             {
                 if (targets.Count > 0)
@@ -255,35 +268,37 @@ namespace ContextToolbox
                 }
                 return;
             }
-            if (mode == "undo")
+            if (mode == "undo" || mode == "redo")
             {
-                var resp = DaemonClient.SendRequest(new DaemonCommand { Action = "undo_tree_undo", Mode = "abort" }, true);
+                bool isRedo = (mode == "redo");
+                string ipcAct = isRedo ? "undo_tree_redo" : "undo_tree_undo";
+                var resp = DaemonClient.SendRequest(new DaemonCommand { Action = ipcAct, Mode = "abort" }, true);
                 if (resp != null && resp.Available)
                 {
                     if (resp.HasConflict)
                     {
-                        var r = MessageBox.Show(
-                            (resp.Message ?? "检测到文件状态与操作后不一致") + "\n\n" +
-                            (resp.ConflictDetail ?? "") + "\n\n" +
-                            "请选择处理方式：\n" +
-                            "  [是(Y)] 跳过冲突项，安全撤销其余文件\n" +
-                            "  [否(N)] 强制覆盖并继续撤销\n" +
-                            "  [取消]  中止撤销（可在撤销树面板查看详情）",
-                            "撤销树冲突检测", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-                        if (r == DialogResult.Cancel) return;
+                        string chosenMode, relocateDir;
+                        if (!UndoConflictPrompt.Ask(null, resp.Message, resp.ConflictDetail, out chosenMode, out relocateDir))
+                            return;
                         resp = DaemonClient.SendRequest(new DaemonCommand
                         {
-                            Action = "undo_tree_undo",
-                            Mode = (r == DialogResult.No) ? "force" : "skip"
+                            Action = ipcAct,
+                            Mode = chosenMode,
+                            RelocateDir = relocateDir
                         }, true);
                     }
                     ModernDialog.Show(null,
-                        (resp != null && resp.Ok) ? "✔ 撤销完成" : "撤销提示",
-                        (resp != null && !string.IsNullOrEmpty(resp.Message)) ? resp.Message : "没有可撤销的操作节点。",
+                        (resp != null && resp.Ok) ? (isRedo ? "✔ 重做完成" : "✔ 撤销完成") : (isRedo ? "重做提示" : "撤销提示"),
+                        (resp != null && !string.IsNullOrEmpty(resp.Message)) ? resp.Message : (isRedo ? "没有可重做的操作节点。" : "没有可撤销的操作节点。"),
                         (resp != null && resp.Ok) ? ModernDialogType.Success : ModernDialogType.Warning);
                     return;
                 }
 
+                if (isRedo)
+                {
+                    ModernDialog.Show(null, "重做未执行", "撤销树守护未就绪，请在控制中心「撤销树与历史」页查看。", ModernDialogType.Warning);
+                    return;
+                }
                 string stdout, stderr;
                 int code = FastCopyBridge.RunEngineTool(new[] { "undo" }, out stdout, out stderr);
                 ModernDialog.Show(null, code == 0 ? "撤销完成" : "撤销未执行",

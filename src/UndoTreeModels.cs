@@ -13,7 +13,8 @@ namespace ContextToolbox
     {
         Strict = 0,
         Force = 1,
-        SkipConflicts = 2
+        SkipConflicts = 2,
+        Relocate = 3
     }
 
     [DataContract]

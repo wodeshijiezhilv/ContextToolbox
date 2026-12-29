@@ -113,7 +113,7 @@
 - [x] **补齐 `config.enc` 导入入口 & 云端账号登录体系（2026-12-29 落地）**  
   - 在 `SettingsForm` 导出旁补齐 **「📥 导入 config.enc」**，并在 `ExportEncDialog` 中支持预显路径与自定义另存路径；
   - 修复 `UnlockForm` 解锁逻辑（调用 `AppConfig.ImportSecretFromBytes`），完整还原 `ProviderProfiles` 多服务商档案（Altare / 甲骨文 / R2 / S3 / MinIO）且支持覆盖前二次确认；
-  - 对齐 `自定义截图` (`services/cloud_backup.py`)，在 `ProxyHubControl` / `V2rayNSyncEngine` 引入 **Cloudflare Auth Broker（`https://auth.wodeshijiezhilu.cc.cd`）OAuth 账号绑定（OneDrive / Google Drive / 百度网盘 / Dropbox）**、**DPAPI 加密凭据落盘** 与 **时间戳多版本备份列表（查看 / 恢复 / 删除）**，并为还原操作在 `backups\` 写回滚快照。
+  - 对齐 `自定义截图` (`services/cloud_backup.py`)，在 `ProxyHubControl` / `V2rayNSyncEngine` 引入 **Cloudflare Auth Broker（自建 OAuth 中转服务，地址由用户自行填写、不随源码公开）OAuth 账号绑定（OneDrive / Google Drive / 百度网盘 / Dropbox）**、**DPAPI 加密凭据落盘** 与 **时间戳多版本备份列表（查看 / 恢复 / 删除）**，并为还原操作在 `backups\` 写回滚快照。
 
 ---
 
@@ -153,14 +153,14 @@
 
 ### 2. 撤销树设计文档剩余未落地项
 对照 [`右键工具箱-撤销树设计清单.md`](右键工具箱-撤销树设计清单.md) 与 [`右键工具箱-撤销树-SQL与状态机.md`](右键工具箱-撤销树-SQL与状态机.md)：
-- [ ] **外部变更监听与自动插入 `barrier` 屏障节点**：接入 Shell 变更通知（`SHChangeNotifyRegister`）或定向目录监听，在外部改动已记录路径时主动插入屏障节点（当前仅在撤销/重做时靠指纹比对触发 `conflict`）。
-- [ ] **资源管理器原生 `Ctrl+Y` 重做接管**：在 [`ExplorerShortcutHook.cs`](src/ExplorerShortcutHook.cs) 补齐 `Ctrl+Y` 钩子，与 `Ctrl+Z` 配对（当前重做仅支持在控制中心点击按钮）。
-- [ ] **冲突处理补齐「恢复到别的位置」选项**：扩展 `ConflictResolutionMode` 与弹窗交互（当前仅支持中止 / 跳过冲突项 / 强制覆盖）。
-- [ ] 同步更新两份撤销树设计文档中的 `[x]` 完成勾选状态。
+- [x] **外部变更监听与自动插入 `barrier` 屏障节点**：[`TransferDaemon.cs`](src/TransferDaemon.cs) 已接入按活跃路径增量订阅的 `FileSystemWatcher`（500ms 防抖 + 自操作路径抑制 + Vault/临时文件过滤），外部修改已跟踪路径时调用 [`UndoTreeStore.InsertExternalBarrierIfImpacted`](src/UndoTreeStore.cs) 自动插入 `barrier` 节点阻断 `Ctrl+Z`/分支穿越。
+- [x] **资源管理器原生 `Ctrl+Y` 重做接管**：[`ExplorerShortcutHook.cs`](src/ExplorerShortcutHook.cs) 已补齐 `Ctrl+Y` 钩子并接入 [`Program.cs`](src/Program.cs) `--redo` 与托盘菜单；同步修复 `UndoTreeStore.HasUndoableNodeCached()` 查询 `'head_op_id'` 错写为 `'current_op_id'` 的 Bug。
+- [x] **冲突处理补齐「恢复到别的位置」选项**：新增 `ConflictResolutionMode.Relocate`、[`UndoConflictPrompt`](src/UiControls.cs) 四选弹窗与安全防覆盖转存命名逻辑（`MainCenterForm` 与 `--undo`/`--redo` 均已复用）。
+- [x] 同步更新两份撤销树设计文档中的 `[x]` 完成勾选状态。
 
-### 3. 设备直传与超大文件分包（独立规划）
-详见 [`右键工具箱-设备直传设计清单.md`](右键工具箱-设备直传设计清单.md)（目前已完成 §14.1 Cloudflare Auth Broker OAuth + DPAPI 账号底座，其余尚未编码）：
-- [ ] OneDrive 同步文件夹体验层（§11 / §13）：右键「发送到设备」写入收件箱、防冲突命名、接收端落盘气泡通知。
-- [ ] 超大文件零压缩流切片器 + `.tbmanifest.json` 清单协议（§14.3，兼作 Telegram 大包切片快捷工具）。
-- [ ] 三通道大文件分包上传 + B 机接收自动合并（§14.2 / §14.4）：OneDrive `createUploadSession` + `IDMan.exe` 批量入队；Google Drive `resumable` + 内置 8–16 线程 HTTP `Range` 下载器；`FileShare.None` 独占检测 + SHA-256 校验自动合并。
-- [ ] 开工前拍板确认（§14.5）：OneDrive 权限边界（`AppFolder` vs `Files.ReadWrite`）、通道优先级、合并后分卷自动清理策略。
+### 3. 设备直传与超大文件分包（持续规划 → 核心底座已落地）
+详见 [`右键工具箱-设备直传设计清单.md`](右键工具箱-设备直传设计清单.md)（目前已完成本地/OneDrive/S3/Google Drive 分包切片直传与 IDM/多线程自动合并引擎，其余远期信令/打洞按需再补）：
+- [x] OneDrive 同步文件夹体验层（§11 / §13）：[`LargeFileTransferEngine.cs`](src/LargeFileTransferEngine.cs) 与 [`TransferDaemon.cs`](src/TransferDaemon.cs) `InboxAutoMergeLoop` 支持写入本地 OneDrive 设备收件箱、防冲突命名（`_接收N`）与落盘自动校验合并气泡通知。
+- [x] 超大文件零压缩流切片器 + `.tbmanifest.json` 清单协议（§14.3，兼作 Telegram 大包切片快捷工具）：[`LargeFileTransferForm.cs`](src/LargeFileTransferForm.cs) 支持按固定份数（默认 10 份）与按单卷上限（默认 600 MB + <35% 尾包自动并包）切片，已接入右键菜单（`--split-send` / `--receive`）与工具箱快捷入口。
+- [x] 多通道大文件分包上传 + B 机接收自动合并（§14.2 / §14.4）：支持 OneDrive `createUploadSession`（获取 `@microsoft.graph.downloadUrl` 推入 `IDMan.exe` 批量队列）、S3 预签名（推入 `IDMan.exe`）、Google Drive `resumable`（4MB 对齐 + `308` 续传 + 内置 4~16 线程 HTTP `Range` 下载器含 `401` 刷新与 ProxyHub 代理）；`FileShare.None` 独占检测 + 逐卷/整文件 SHA-256 校验自动合并及可选自动清理临时分卷。
+- [ ] 远期可选扩展（§3 / §4）：CF Worker WebSocket DO 在线信令、设备配对指纹与局域网/IPv6 直连竞速。

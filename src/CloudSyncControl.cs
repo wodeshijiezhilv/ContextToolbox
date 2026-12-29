@@ -1,4 +1,4 @@
-﻿// CloudSyncControl.cs
+// CloudSyncControl.cs
 // 右键菜单工具箱统一账号登录（OneDrive / Google Drive / 百度网盘 / Dropbox / WebDAV / S3）与加密云同步面板
 // 以工具箱自身配置、多云商密钥、SQLite台账与外置菜单为主体，支持顺带同步 V2rayN / SubProbe
 using System;
@@ -217,7 +217,7 @@ namespace ContextToolbox
                 Font = UiTheme.FontRegular(8.1F),
                 ForeColor = UiTheme.TextSub,
                 Padding = new Padding(0, 3, 0, 0),
-                Text = "• 支持 OneDrive / Google Drive / 百度网盘 / WebDAV / S3 多版本加密同步；换机输口令即可恢复工具箱全部配置与密钥。"
+                Text = "• 稳妥推荐：WebDAV（坚果云 / Alist / Nextcloud）或自有 S3（Altare / R2 / 甲骨文）；OAuth 建议填自建 Broker，换机输口令可还原全部配置与密钥。"
             };
             syncTbl.Controls.Add(_lblSyncStatus, 0, 9);
             syncTbl.SetColumnSpan(_lblSyncStatus, 3);
@@ -282,6 +282,7 @@ namespace ContextToolbox
             if (ch == "s3")
             {
                 _lblTargetRow.Text = "S3 目录前缀:";
+                _txtSyncTarget.UseSystemPasswordChar = false;
                 _txtSyncTarget.Text = V2rayNSyncEngine.S3BackupPrefix;
                 _txtSyncTarget.ReadOnly = true;
                 _lblCredRow.Text = "WebDAV 凭据:";
@@ -291,6 +292,7 @@ namespace ContextToolbox
             else if (ch == "webdav")
             {
                 _lblTargetRow.Text = "WebDAV 地址:";
+                _txtSyncTarget.UseSystemPasswordChar = false;
                 _txtSyncTarget.ReadOnly = false;
                 _txtSyncTarget.Text = string.IsNullOrEmpty(_hubCfg.WebDavUrl) ? "https://dav.jianguoyun.com/dav/ContextToolbox/" : _hubCfg.WebDavUrl;
                 _lblCredRow.Text = "WebDAV 凭据:";
@@ -301,7 +303,9 @@ namespace ContextToolbox
             {
                 _lblTargetRow.Text = "Auth 中转:";
                 _txtSyncTarget.ReadOnly = false;
-                _txtSyncTarget.Text = CloudAccountStore.Load().AuthBrokerUrl;
+                _txtSyncTarget.UseSystemPasswordChar = true;
+                _txtSyncTarget.Text = CloudAccountStore.Load().AuthBrokerUrl ?? "";
+                UiTheme.SetPlaceholder(_txtSyncTarget, "填写自建 Auth Broker HTTPS 地址（截图自动掩码隐藏）");
                 _lblCredRow.Text = "账号状态:";
                 var prof = CloudAccountStore.GetProfile(ch);
                 if (prof != null && prof.IsBound)
@@ -322,6 +326,7 @@ namespace ContextToolbox
             else
             {
                 _lblTargetRow.Text = "本地路径:";
+                _txtSyncTarget.UseSystemPasswordChar = false;
                 _txtSyncTarget.ReadOnly = false;
                 _txtSyncTarget.Text = _hubCfg.LocalSyncFile ?? "";
                 _lblCredRow.Text = "WebDAV 凭据:";

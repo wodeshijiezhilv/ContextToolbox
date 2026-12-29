@@ -1,4 +1,4 @@
-﻿// TransferDaemon.cs
+// TransferDaemon.cs
 // 统一单托盘守护进程 + 双泳道任务队列引擎（LocalLane 本地磁盘泳道 + CloudLane 云端上传泳道）
 // 特性：
 //   - 一个系统托盘图标统一接管：FastCopy 全局热键 (Alt+C/X/V) + 本地极速队列 + Altare 云端压缩上传队列
@@ -39,7 +39,8 @@ namespace ContextToolbox
         [DataMember(Name = "op_id", EmitDefaultValue = false)] public long OpId { get; set; }
         [DataMember(Name = "pid", EmitDefaultValue = false)] public int Pid { get; set; }
         [DataMember(Name = "started_at", EmitDefaultValue = false)] public long StartedAt { get; set; }
-        [DataMember(Name = "mode", EmitDefaultValue = false)] public string Mode { get; set; } // "abort" | "skip" | "force"
+        [DataMember(Name = "mode", EmitDefaultValue = false)] public string Mode { get; set; } // "abort" | "skip" | "force" | "relocate"
+        [DataMember(Name = "relocate_dir", EmitDefaultValue = false)] public string RelocateDir { get; set; }
         [DataMember(Name = "source_tag", EmitDefaultValue = false)] public string SourceTag { get; set; }
         [DataMember(Name = "include_over_cap", EmitDefaultValue = false)] public bool IncludeOverCap { get; set; }
         [DataMember(Name = "expect_json", EmitDefaultValue = false)] public bool ExpectJson { get; set; }
@@ -219,6 +220,10 @@ namespace ContextToolbox
         readonly object _lock = new object();
         readonly object _logLock = new object();
         readonly UndoTreeStore _undoTree;
+        readonly object _watchLock = new object();
+        readonly Dictionary<string, FileSystemWatcher> _fsWatchers = new Dictionary<string, FileSystemWatcher>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, string> _pendingFsEvents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        System.Threading.Timer _fsDebounceTimer;
         TransferQueueFile _queue;
         AppConfig _cfg;
 
@@ -296,7 +301,8 @@ namespace ContextToolbox
             var miCenter = new ToolStripMenuItem("🧰 打开工具箱控制中心", null, (s, e) => LaunchSelf("--center"));
             var miCloud = new ToolStripMenuItem("☁ Altare 云端文件管理", null, (s, e) => LaunchSelf("--cloud"));
             var miUnlock = new ToolStripMenuItem("🔓 文件占用解锁面板…", null, (s, e) => LaunchSelf("--unlock"));
-            var miUndo = new ToolStripMenuItem("↩ 撤销当前树节点 (Alt+Z)", null, (s, e) => LaunchSelf("--undo"));
+            var miUndo = new ToolStripMenuItem("↩ 撤销当前树节点 (Alt+Z / Ctrl+Z)", null, (s, e) => LaunchSelf("--undo"));
+            var miRedo = new ToolStripMenuItem("↪ 重做下一节点 (Ctrl+Y)", null, (s, e) => LaunchSelf("--redo"));
             var miUndoTree = new ToolStripMenuItem("🌳 撤销树时间线与历史面板", null, (s, e) => LaunchSelf("--history"));
 
             _miPauseLocal = new ToolStripMenuItem("⏸ 暂停本地磁盘泳道", null, (s, e) => ToggleLanePause("local"));
@@ -330,6 +336,7 @@ namespace ContextToolbox
                 miCloud,
                 miUnlock,
                 miUndo,
+                miRedo,
                 miUndoTree,
                 new ToolStripSeparator(),
                 _miPauseLocal,
@@ -368,17 +375,22 @@ namespace ContextToolbox
             new Thread(LocalLaneLoop) { IsBackground = true }.Start();
             new Thread(CloudLaneLoop) { IsBackground = true }.Start();
             new Thread(UndoHashLoop) { IsBackground = true, Priority = ThreadPriority.BelowNormal }.Start();
+            new Thread(InboxAutoMergeLoop) { IsBackground = true, Priority = ThreadPriority.BelowNormal }.Start();
 
             if (!_queue.LocalPaused) _wakeLocal.Set();
             if (!_queue.CloudPaused) _wakeCloud.Set();
 
-            // 绑定资源管理器原生 Ctrl+C/X/V/Z 智能安全接管钩子（仅文件列表生效，其他软件/重命名框零干扰）
+            // 绑定资源管理器原生 Ctrl+C/X/V/Z/Y 智能安全接管钩子（仅文件列表生效，其他软件/重命名框零干扰）
             _explorerHook = new ExplorerShortcutHook();
             _explorerHook.HasPendingFastCopyUndo = () => _undoTree != null && _undoTree.Available && _undoTree.HasUndoableNodeCached();
+            _explorerHook.HasPendingFastCopyRedo = () => _undoTree != null && _undoTree.Available && _undoTree.HasRedoableNodeCached();
             _explorerHook.OnExplorerCopyOrCut = isCut => UiInvoke(() => CaptureExplorerSelectionQuiet(isCut));
             _explorerHook.OnExplorerPaste = () => UiInvoke(ExecuteNativeExplorerPaste);
             _explorerHook.OnExplorerUndo = () => UiInvoke(ExecuteExplorerUndo);
+            _explorerHook.OnExplorerRedo = () => UiInvoke(ExecuteExplorerRedo);
             _explorerHook.SetEnabled(_cfg.Settings.EnableFastCopy && _cfg.Settings.EnableExplorerCtrlTakeover);
+
+            SyncUndoTreeWatchers();
 
             // 按设置启动 ClipGuard（剪贴板异常监控 + 网易 UU 远程回环自动断环）
             SyncClipGuardProcess(_cfg.Settings.EnableClipGuard, false);
@@ -598,6 +610,16 @@ namespace ContextToolbox
             {
                 if (!ExplorerBridge.IsExplorerForeground()) return;
                 LaunchSelf("--undo");
+            }
+            catch { }
+        }
+
+        void ExecuteExplorerRedo()
+        {
+            try
+            {
+                if (!ExplorerBridge.IsExplorerForeground()) return;
+                LaunchSelf("--redo");
             }
             catch { }
         }
@@ -989,25 +1011,29 @@ namespace ContextToolbox
             if (act == "undo_tree_undo")
             {
                 if (_undoTree == null || !_undoTree.Available) { resp.Ok = false; resp.Available = false; resp.Message = "撤销树未启用"; return resp; }
-                FillResponseFromExecResult(resp, _undoTree.UndoCurrent(ParseConflictMode(cmd.Mode)));
+                FillResponseFromExecResult(resp, _undoTree.UndoCurrent(ParseConflictMode(cmd.Mode), cmd.RelocateDir));
+                SyncUndoTreeWatchers();
                 return resp;
             }
             if (act == "undo_tree_redo")
             {
                 if (_undoTree == null || !_undoTree.Available) { resp.Ok = false; resp.Available = false; resp.Message = "撤销树未启用"; return resp; }
-                FillResponseFromExecResult(resp, _undoTree.RedoNext(ParseConflictMode(cmd.Mode)));
+                FillResponseFromExecResult(resp, _undoTree.RedoNext(ParseConflictMode(cmd.Mode), cmd.RelocateDir));
+                SyncUndoTreeWatchers();
                 return resp;
             }
             if (act == "undo_tree_jump")
             {
                 if (_undoTree == null || !_undoTree.Available) { resp.Ok = false; resp.Available = false; resp.Message = "撤销树未启用"; return resp; }
-                FillResponseFromExecResult(resp, _undoTree.JumpToNode(cmd.OpId, ParseConflictMode(cmd.Mode)));
+                FillResponseFromExecResult(resp, _undoTree.JumpToNode(cmd.OpId, ParseConflictMode(cmd.Mode), cmd.RelocateDir));
+                SyncUndoTreeWatchers();
                 return resp;
             }
             if (act == "undo_tree_delete")
             {
                 if (_undoTree == null || !_undoTree.Available) { resp.Ok = false; resp.Available = false; resp.Message = "撤销树未启用"; return resp; }
                 FillResponseFromExecResult(resp, _undoTree.ExecuteDeleteToVault(cmd.Files, NormalizeUndoSource(cmd.SourceTag)));
+                SyncUndoTreeWatchers();
                 return resp;
             }
             if (act == "undo_tree_preview_vault")
@@ -1035,6 +1061,7 @@ namespace ContextToolbox
                 if (_undoTree == null || !_undoTree.Available) { resp.Ok = false; resp.Available = false; resp.Message = "撤销树未启用"; return resp; }
                 FillResponseFromExecResult(resp, _undoTree.ExecutePlannedBatch(
                     cmd.Kind, cmd.BatchTitle, cmd.DestDir, NormalizeUndoSource(cmd.SourceTag), cmd.BatchItems));
+                SyncUndoTreeWatchers();
                 return resp;
             }
 
@@ -1188,6 +1215,7 @@ namespace ContextToolbox
                     _miClipGuard.Checked = _cfg.Settings.EnableClipGuard;
                 });
                 SyncClipGuardProcess(_cfg.Settings.EnableClipGuard, false);
+                SyncUndoTreeWatchers();
                 WriteLog("已热重载配置：热键=" + _hotkeys.SummaryStatus
                     + "；Ctrl接管=" + (_cfg.Settings.EnableExplorerCtrlTakeover ? "开" : "关")
                     + "；ClipGuard=" + (_cfg.Settings.EnableClipGuard ? "开" : "关"));
@@ -1210,6 +1238,7 @@ namespace ContextToolbox
         {
             if (string.Equals(mode, "force", StringComparison.OrdinalIgnoreCase)) return ConflictResolutionMode.Force;
             if (string.Equals(mode, "skip", StringComparison.OrdinalIgnoreCase)) return ConflictResolutionMode.SkipConflicts;
+            if (string.Equals(mode, "relocate", StringComparison.OrdinalIgnoreCase)) return ConflictResolutionMode.Relocate;
             return ConflictResolutionMode.Strict;
         }
 
@@ -1230,8 +1259,101 @@ namespace ContextToolbox
             {
                 try { if (!string.IsNullOrEmpty(outPath) && File.Exists(outPath)) File.Delete(outPath); } catch { }
                 try { if (!string.IsNullOrEmpty(planPath) && File.Exists(planPath)) File.Delete(planPath); } catch { }
+                SyncUndoTreeWatchers();
             }
             return r;
+        }
+
+        void SyncUndoTreeWatchers()
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    bool wanted = _undoTree != null && _undoTree.Available && _cfg != null && _cfg.Settings.EnableFastCopy;
+                    var targetDirs = wanted ? _undoTree.GetWatchedDirectories(20) : new List<string>();
+                    var targetSet = new HashSet<string>(targetDirs, StringComparer.OrdinalIgnoreCase);
+
+                    lock (_watchLock)
+                    {
+                        var toRemove = new List<string>();
+                        foreach (var kv in _fsWatchers)
+                        {
+                            if (!targetSet.Contains(kv.Key) || !Directory.Exists(kv.Key))
+                            {
+                                try { kv.Value.EnableRaisingEvents = false; kv.Value.Dispose(); } catch { }
+                                toRemove.Add(kv.Key);
+                            }
+                        }
+                        foreach (string r in toRemove) _fsWatchers.Remove(r);
+
+                        foreach (string d in targetDirs)
+                        {
+                            if (_fsWatchers.ContainsKey(d) || !Directory.Exists(d)) continue;
+                            try
+                            {
+                                var w = new FileSystemWatcher(d)
+                                {
+                                    IncludeSubdirectories = false,
+                                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
+                                    InternalBufferSize = 16384
+                                };
+                                w.Changed += (s, e) => OnWatchedFsEvent(e.FullPath, e.ChangeType.ToString());
+                                w.Deleted += (s, e) => OnWatchedFsEvent(e.FullPath, "Deleted");
+                                w.Created += (s, e) => OnWatchedFsEvent(e.FullPath, "Created");
+                                w.Renamed += (s, e) =>
+                                {
+                                    OnWatchedFsEvent(e.OldFullPath, "RenamedFrom");
+                                    OnWatchedFsEvent(e.FullPath, "RenamedTo");
+                                };
+                                w.EnableRaisingEvents = true;
+                                _fsWatchers[d] = w;
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                catch { }
+            });
+        }
+
+        void OnWatchedFsEvent(string fullPath, string changeKind)
+        {
+            if (_shutdownCts.IsCancellationRequested || _undoTree == null || !_undoTree.Available) return;
+            if (UndoTreeStore.IsIgnoredExternalChangePath(fullPath) || _undoTree.IsPathSuppressed(fullPath)) return;
+
+            lock (_watchLock)
+            {
+                _pendingFsEvents[fullPath] = changeKind;
+                if (_fsDebounceTimer == null)
+                    _fsDebounceTimer = new System.Threading.Timer(_ => FlushWatchedFsEvents(), null, 500, Timeout.Infinite);
+                else
+                    _fsDebounceTimer.Change(500, Timeout.Infinite);
+            }
+        }
+
+        void FlushWatchedFsEvents()
+        {
+            Dictionary<string, string> batch;
+            lock (_watchLock)
+            {
+                if (_pendingFsEvents.Count == 0) return;
+                batch = new Dictionary<string, string>(_pendingFsEvents, StringComparer.OrdinalIgnoreCase);
+                _pendingFsEvents.Clear();
+            }
+
+            bool insertedAny = false;
+            foreach (var kv in batch)
+            {
+                string msg;
+                if (_undoTree.InsertExternalBarrierIfImpacted(kv.Key, kv.Value, out msg))
+                {
+                    WriteLog("[UndoTree 外部变更屏障] " + msg);
+                    insertedAny = true;
+                    break; // 已插入屏障节点阻止穿越，后续同一批不再堆叠
+                }
+            }
+            if (insertedAny) SyncUndoTreeWatchers();
         }
 
         void UndoHashLoop()
@@ -1809,6 +1931,12 @@ namespace ContextToolbox
             _wakeCloud.Set();
             try { SyncClipGuardProcess(false, false); } catch { }
             try { if (_explorerHook != null) _explorerHook.Dispose(); } catch { }
+            lock (_watchLock)
+            {
+                try { if (_fsDebounceTimer != null) _fsDebounceTimer.Dispose(); } catch { }
+                foreach (var w in _fsWatchers.Values) { try { w.EnableRaisingEvents = false; w.Dispose(); } catch { } }
+                _fsWatchers.Clear();
+            }
             try { _hotkeys.Dispose(); } catch { }
             try { _tray.Visible = false; _tray.Dispose(); } catch { }
             ExitThread();
@@ -1822,6 +1950,65 @@ namespace ContextToolbox
                     _invoker.BeginInvoke(act);
             }
             catch { }
+        }
+
+        void InboxAutoMergeLoop()
+        {
+            var failedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (!_shutdownCts.IsCancellationRequested)
+            {
+                try
+                {
+                    if (_shutdownCts.Token.WaitHandle.WaitOne(5000)) break;
+                    var devCfg = DeviceTransferConfig.Load();
+                    var roots = new List<string>();
+                    if (!string.IsNullOrEmpty(devCfg.InboxDir) && Directory.Exists(devCfg.InboxDir))
+                    {
+                        foreach (string sub in Directory.GetDirectories(devCfg.InboxDir, "_parts_*"))
+                            roots.Add(sub);
+                    }
+                    if (!string.IsNullOrEmpty(devCfg.OneDriveInboxDir) && Directory.Exists(devCfg.OneDriveInboxDir))
+                    {
+                        foreach (string sub in Directory.GetDirectories(devCfg.OneDriveInboxDir))
+                            roots.Add(sub);
+                    }
+
+                    foreach (string dir in roots)
+                    {
+                        if (_shutdownCts.IsCancellationRequested) break;
+                        string[] manifests = new string[0];
+                        try { manifests = Directory.GetFiles(dir, "*.tbmanifest.json"); } catch { }
+                        foreach (string mfPath in manifests)
+                        {
+                            if (failedSet.Contains(mfPath)) continue;
+                            try
+                            {
+                                var mf = ChunkStreamEngine.LoadManifest(mfPath);
+                                string notReady;
+                                if (!ChunkStreamEngine.VerifyPartsReadyToMerge(mf, dir, out notReady)) continue;
+
+                                string outFile = ChunkStreamEngine.MergeAndVerify(mf, dir, devCfg.InboxDir, devCfg.DeletePartsAfterMerge, _shutdownCts.Token, null);
+                                if (devCfg.DeletePartsAfterMerge)
+                                {
+                                    try { if (File.Exists(mfPath)) File.Delete(mfPath); } catch { }
+                                    try { if (Directory.GetFiles(dir).Length == 0 && Directory.GetDirectories(dir).Length == 0) Directory.Delete(dir, false); } catch { }
+                                }
+                                WriteLog("[InboxMerge] 自动合并完成并校验 SHA-256：" + outFile);
+                                ShowBalloon("📦 设备直传自动合并完成", Path.GetFileName(outFile) + "\n已通过 SHA-256 校验落盘收件箱。", ToolTipIcon.Info);
+                            }
+                            catch (Exception ex)
+                            {
+                                if (ex.Message != null && ex.Message.Contains("SHA-256"))
+                                {
+                                    failedSet.Add(mfPath);
+                                    WriteLog("[InboxMerge ERROR] " + mfPath + ": " + ex.Message);
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
         }
     }
 }

@@ -734,7 +734,7 @@ namespace ContextToolbox
                 Font = UiTheme.FontBold(8.6F),
                 ForeColor = UiTheme.Teal,
                 Checked = _editing.Settings.EnableExplorerCtrlTakeover,
-                Text = "⚡ 智能接管资源管理器原生 Ctrl+C/X/V/Z（仅文件列表生效，重命名/其他软件 100% 放行）"
+                Text = "⚡ 智能接管资源管理器原生 Ctrl+C/X/V/Z/Y（仅文件列表生效，重命名/其他软件 100% 放行）"
             };
 
             var btnReset = UiTheme.CreateButton("恢复默认快捷键", 16, 316, 138, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
