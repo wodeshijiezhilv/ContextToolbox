@@ -27,7 +27,7 @@ try {
     $compOut = & $csc /nologo /target:exe /platform:x64 /optimize+ /codepage:65001 /warn:4 /warnaserror+ `
         /main:ContextToolbox.SelfTests.SelfTestRunner /out:$tmpExe `
         /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
-        /r:System.Runtime.Serialization.dll /r:System.Xml.dll /r:System.Net.Http.dll `
+        /r:System.Runtime.Serialization.dll /r:System.Xml.dll `
         /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
         $srcFiles $testFile 2>&1
 

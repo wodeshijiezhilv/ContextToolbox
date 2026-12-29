@@ -54,15 +54,20 @@ namespace ContextToolbox
                 byte[] enc = Crypt(input, true);
                 if (enc == null)
                 {
-                    DiagnosticLog.Warn("DPAPI.Protect", "CryptProtectData 返回空结果，已回退明文保存");
-                    return plain;
+                    int winErr = Marshal.GetLastWin32Error();
+                    DiagnosticLog.Error("DPAPI.Protect", "CryptProtectData 加密失败（Win32=" + winErr + "），已拒绝明文落盘");
+                    throw new CryptographicException("Windows DPAPI 凭据加密失败（Win32=" + winErr + "），为防止凭据明文泄露已中止保存。");
                 }
                 return Prefix + Convert.ToBase64String(enc);
             }
+            catch (CryptographicException)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
-                DiagnosticLog.Warn("DPAPI.Protect", "DPAPI 加密异常，已回退明文保存", ex);
-                return plain;
+                DiagnosticLog.Error("DPAPI.Protect", "DPAPI 加密异常，已拒绝明文落盘", ex);
+                throw new CryptographicException("Windows DPAPI 凭据加密异常，为防止凭据明文泄露已中止保存：" + ex.Message, ex);
             }
         }
 

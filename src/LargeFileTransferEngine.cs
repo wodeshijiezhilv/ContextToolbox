@@ -800,7 +800,7 @@ namespace ContextToolbox
                 if (string.Equals(manifest.Channel, "onedrive", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(c.FileId))
                 {
                     try { url = CloudChunkTransferEngine.RefreshOneDriveDownloadUrl(c.FileId, hubCfg); c.DownloadUrl = url; }
-                    catch { }
+                    catch (Exception ex) { DiagnosticLog.Warn("IDM.RefreshUrl", "刷新 OneDrive 分卷直链失败，回退旧 URL：" + c.PartName, ex); }
                 }
                 if (string.IsNullOrEmpty(url))
                     throw new Exception("分卷 " + c.PartName + " 缺少直接下载 URL（如 Google Drive 请使用内置多线程下载）。");
@@ -2021,7 +2021,7 @@ namespace ContextToolbox
                             AlreadyReceived = devCfg.HasReceived(mf.TransferId)
                         });
                     }
-                    catch { }
+                    catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Parse", "读取/解析 Google Drive 清单失败：" + f.Name, ex); }
                 }
             }
             else if (ch == "onedrive")
@@ -2061,7 +2061,7 @@ namespace ContextToolbox
                             AlreadyReceived = devCfg.HasReceived(mf.TransferId)
                         });
                     }
-                    catch { }
+                    catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Parse", "读取/解析 OneDrive 清单失败：" + it.Name, ex); }
                 }
             }
             else if (IsWebDavChannel(ch))
@@ -2090,7 +2090,7 @@ namespace ContextToolbox
                                 AlreadyReceived = devCfg.HasReceived(mf.TransferId)
                             });
                         }
-                        catch { }
+                        catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Parse", "读取/解析 WebDAV 清单失败：" + ch + " / " + it.Name, ex); }
                     }
                 }
             }
@@ -2120,7 +2120,7 @@ namespace ContextToolbox
                             AlreadyReceived = devCfg.HasReceived(mf.TransferId)
                         });
                     }
-                    catch { }
+                    catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Parse", "读取/解析 S3 清单失败：" + o.Key, ex); }
                 }
             }
 
@@ -2144,7 +2144,8 @@ namespace ContextToolbox
                 string mfId = item.RemoteManifestId ?? item.Manifest.CloudManifestId;
                 if (!string.IsNullOrEmpty(mfId))
                 {
-                    try { CloudAuthClient.HttpSend("https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(mfId), "DELETE", null, hdrs, proxy, 25000, out rh); } catch { }
+                    try { CloudAuthClient.HttpSend("https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(mfId), "DELETE", null, hdrs, proxy, 25000, out rh); }
+                    catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Delete", "清理 Google Drive 清单失败：" + mfId, ex); }
                 }
                 // 2. 删除整个传输文件夹（包含全部 part 分卷）
                 string folderId = item.RemoteFolderId ?? item.Manifest.CloudFolderId;
@@ -2156,14 +2157,16 @@ namespace ContextToolbox
                 }
                 if (!string.IsNullOrEmpty(folderId))
                 {
-                    try { CloudAuthClient.HttpSend("https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(folderId), "DELETE", null, hdrs, proxy, 25000, out rh); } catch { }
+                    try { CloudAuthClient.HttpSend("https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(folderId), "DELETE", null, hdrs, proxy, 25000, out rh); }
+                    catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Delete", "清理 Google Drive 传输目录失败：" + folderId, ex); }
                 }
                 else if (item.Manifest.Chunks != null)
                 {
                     foreach (var c in item.Manifest.Chunks)
                     {
                         if (c == null || string.IsNullOrEmpty(c.FileId)) continue;
-                        try { CloudAuthClient.HttpSend("https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(c.FileId), "DELETE", null, hdrs, proxy, 20000, out rh); } catch { }
+                        try { CloudAuthClient.HttpSend("https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(c.FileId), "DELETE", null, hdrs, proxy, 20000, out rh); }
+                        catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Delete", "清理 Google Drive 分卷失败：" + c.PartName, ex); }
                     }
                 }
             }
@@ -2177,14 +2180,15 @@ namespace ContextToolbox
                 string mfId = item.RemoteManifestId ?? item.Manifest.CloudManifestId;
                 if (!string.IsNullOrEmpty(mfId))
                 {
-                    try { CloudAuthClient.HttpSend("https://graph.microsoft.com/v1.0/me/drive/items/" + Uri.EscapeDataString(mfId), "DELETE", null, hdrs, proxy, 25000, out rh); } catch { }
+                    try { CloudAuthClient.HttpSend("https://graph.microsoft.com/v1.0/me/drive/items/" + Uri.EscapeDataString(mfId), "DELETE", null, hdrs, proxy, 25000, out rh); }
+                    catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Delete", "清理 OneDrive 清单失败：" + mfId, ex); }
                 }
                 try
                 {
                     string folderUrl = "https://graph.microsoft.com/v1.0/me/drive/special/approot:/" + OneDriveRootRel + "/" + Uri.EscapeDataString(item.Manifest.TransferId);
                     CloudAuthClient.HttpSend(folderUrl, "DELETE", null, hdrs, proxy, 25000, out rh);
                 }
-                catch { }
+                catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Delete", "清理 OneDrive 传输目录失败：" + item.Manifest.TransferId, ex); }
             }
             else if (IsWebDavChannel(ch))
             {
@@ -2194,20 +2198,23 @@ namespace ContextToolbox
                     string mfUrl = item.RemoteManifestId ?? item.Manifest.CloudManifestId;
                     if (!string.IsNullOrEmpty(mfUrl))
                     {
-                        try { CloudBackupProviders.WebDavDelete(baseDir, wu, wp, new CloudBackupEntry { RemotePath = mfUrl }); } catch { }
+                        try { CloudBackupProviders.WebDavDelete(baseDir, wu, wp, new CloudBackupEntry { RemotePath = mfUrl }); }
+                        catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Delete", "清理 WebDAV 清单失败：" + mfUrl, ex); }
                     }
                     if (item.Manifest.Chunks != null)
                     {
                         foreach (var c in item.Manifest.Chunks)
                         {
                             if (c == null || string.IsNullOrEmpty(c.DownloadUrl)) continue;
-                            try { CloudBackupProviders.WebDavDelete(baseDir, wu, wp, new CloudBackupEntry { RemotePath = c.DownloadUrl }); } catch { }
+                            try { CloudBackupProviders.WebDavDelete(baseDir, wu, wp, new CloudBackupEntry { RemotePath = c.DownloadUrl }); }
+                            catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Delete", "清理 WebDAV 分卷失败：" + c.PartName, ex); }
                         }
                     }
                     string txDir = item.RemoteFolderId ?? item.Manifest.CloudFolderId;
                     if (!string.IsNullOrEmpty(txDir))
                     {
-                        try { CloudBackupProviders.WebDavDelete(baseDir, wu, wp, new CloudBackupEntry { RemotePath = txDir }); } catch { }
+                        try { CloudBackupProviders.WebDavDelete(baseDir, wu, wp, new CloudBackupEntry { RemotePath = txDir }); }
+                        catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Delete", "清理 WebDAV 传输目录失败：" + txDir, ex); }
                     }
                 }
             }
@@ -2215,13 +2222,18 @@ namespace ContextToolbox
             {
                 var s3 = new S3Client(appCfg);
                 string mfKey = item.RemoteManifestId ?? item.Manifest.CloudManifestId;
-                if (!string.IsNullOrEmpty(mfKey)) { try { s3.DeleteObject(mfKey, CancellationToken.None); } catch { } }
+                if (!string.IsNullOrEmpty(mfKey))
+                {
+                    try { s3.DeleteObject(mfKey, CancellationToken.None); }
+                    catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Delete", "清理 S3 清单失败：" + mfKey, ex); }
+                }
                 if (item.Manifest.Chunks != null)
                 {
                     foreach (var c in item.Manifest.Chunks)
                     {
                         if (c == null || string.IsNullOrEmpty(c.S3Key)) continue;
-                        try { s3.DeleteObject(c.S3Key, CancellationToken.None); } catch { }
+                        try { s3.DeleteObject(c.S3Key, CancellationToken.None); }
+                        catch (Exception ex) { DiagnosticLog.Warn("CloudInbox.Delete", "清理 S3 分卷失败：" + c.S3Key, ex); }
                     }
                 }
             }

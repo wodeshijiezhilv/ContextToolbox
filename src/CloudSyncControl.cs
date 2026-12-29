@@ -40,6 +40,16 @@ namespace ContextToolbox
         Button _btnSyncPush, _btnBackupList, _btnSyncPull;
         CancellationTokenSource _oauthCts;
 
+        internal ComboBox SyncChannelControl { get { return _cboSyncChannel; } }
+        internal ComboBox WebDavPresetControl { get { return _cboWdPreset; } }
+        internal TextBox SyncTargetControl { get { return _txtSyncTarget; } }
+        internal TextBox WebDavUserControl { get { return _txtWebDavUser; } }
+        internal TextBox WebDavPassControl { get { return _txtWebDavPass; } }
+        internal TextBox SyncPassphraseControl { get { return _txtSyncPwd; } }
+        internal TextBox V2rayNDirControl { get { return _txtV2Dir; } }
+        internal Button OAuthDirectButton { get { return _btnOAuthDirect; } }
+        internal Button SyncPushButton { get { return _btnSyncPush; } }
+
         public CloudSyncControl(Func<AppConfig> getAppConfig, Action onAfterRestore, bool compactMode)
         {
             _getAppConfig = getAppConfig;

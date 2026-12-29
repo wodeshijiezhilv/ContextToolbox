@@ -511,22 +511,47 @@ namespace ContextToolbox
 
             RegisterSearch("📌 自定义外置顶层右键菜单（顺序与文案）", "右键 外置 顶层 菜单 顺序 改名 置顶", 1, _lvTopMenu);
 
+            RegisterSearch("⌨ 启用 FastCopy 全局快捷键总开关", "热键 快捷键 总开关 fastcopy", 2, _chkFastCopyHotkeys);
             if (_hkBoxes.ContainsKey("open_center")) RegisterSearch("⌨ 一键打开工具箱控制中心快捷键 (F10)", "f10 f9 快捷键 热键 唤起 呼出 控制中心", 2, _hkBoxes["open_center"]);
-            if (_hkBoxes.ContainsKey("copy")) RegisterSearch("⌨ 极速复制 / 剪切 / 粘贴热键 (Alt+C/X/V)", "alt+c alt+x alt+v 快捷键 热键 复制 粘贴", 2, _hkBoxes["copy"]);
-            if (_hkBoxes.ContainsKey("unlock")) RegisterSearch("⌨ 一键解除占用 / 粉碎热键 (Alt+U)", "alt+u alt+shift+d 解锁 粉碎 热键", 2, _hkBoxes["unlock"]);
-            RegisterSearch("⌨ 智能接管资源管理器原生 Ctrl+C/X/V/Z/Y", "ctrl+c ctrl+v ctrl+z ctrl+y 接管 资源管理器 钩子", 2, _chkExplorerCtrlTakeover);
+            if (_hkBoxes.ContainsKey("copy")) RegisterSearch("⌨ 极速复制热键 (Alt+C)", "alt+c 快捷键 热键 复制 copy", 2, _hkBoxes["copy"]);
+            if (_hkBoxes.ContainsKey("cut")) RegisterSearch("⌨ 极速剪切热键 (Alt+X)", "alt+x 快捷键 热键 剪切 移动 cut", 2, _hkBoxes["cut"]);
+            if (_hkBoxes.ContainsKey("paste")) RegisterSearch("⌨ 极速粘贴热键 (Alt+V)", "alt+v 快捷键 热键 粘贴 paste", 2, _hkBoxes["paste"]);
+            if (_hkBoxes.ContainsKey("undo")) RegisterSearch("⌨ 撤销上次复制/移动热键", "undo 撤销 热键 快捷键", 2, _hkBoxes["undo"]);
+            if (_hkBoxes.ContainsKey("unlock")) RegisterSearch("⌨ 一键解除占用热键 (Alt+U)", "alt+u 解锁 占用 热键 unlock", 2, _hkBoxes["unlock"]);
+            if (_hkBoxes.ContainsKey("shred")) RegisterSearch("⌨ 一键解锁并粉碎热键 (Alt+Shift+D)", "alt+shift+d 粉碎 删除 解锁 热键 shred", 2, _hkBoxes["shred"]);
+            RegisterSearch("⌨ 智能接管资源管理器原生 Ctrl+C/X/V/Z/Y", "ctrl+c ctrl+x ctrl+v ctrl+z ctrl+y 接管 资源管理器 钩子", 2, _chkExplorerCtrlTakeover);
 
-            RegisterSearch("☁ 云分享 S3 服务商预设（Altare / 甲骨文 / R2 / AWS / MinIO）", "s3 altare r2 cloudflare oracle 甲骨文 minio 桶 bucket 分享", 3, _cboProvider);
-            RegisterSearch("☁ S3 桶名 / Access Key / Secret Key / Endpoint", "bucket ak sk secret endpoint 密钥 凭证", 3, _txtBucket);
-            RegisterSearch("☁ S3 配额上限 / 默认保留天数 / Path-Style 寻址", "配额 保留 天数 path-style region 区域", 3, _txtRegion);
-            RegisterSearch("☁ 分享链接样式与 Cloudflare Worker 短链域名", "短链 worker 预签名 raw 链接 微信", 3, _cboShortMode);
+            RegisterSearch("☁ 云分享 S3 服务商预设（Altare / 甲骨文 / R2 / AWS / MinIO）", "s3 altare r2 cloudflare oracle 甲骨文 minio 分享 服务商", 3, _cboProvider);
+            RegisterSearch("☁ S3 存储桶名称 (Bucket)", "bucket 桶名 s3 凭证", 3, _txtBucket);
+            RegisterSearch("☁ S3 Access Key ID", "access key ak s3 密钥 凭证", 3, _txtAccessKey);
+            RegisterSearch("☁ S3 Secret Access Key", "secret key sk s3 密钥 凭证 密码", 3, _txtSecretKey);
+            RegisterSearch("☁ S3 接口地址 (Endpoint)", "endpoint 接口 域名 地址 s3", 3, _txtEndpoint);
+            RegisterSearch("☁ S3 区域 (Region) 与 Path-Style 寻址风格", "region 区域 path-style virtual-hosted 寻址", 3, _txtRegion);
+            RegisterSearch("☁ S3 空间配额上限 (GB)", "配额 quota 容量 上限 gb 10gb 20gb", 3, _numQuotaGb);
+            RegisterSearch("☁ S3 上传默认保留天数 / 永久保留", "保留 天数 过期 永久 keep defaultdays", 3, _cboDefaultDays);
+            RegisterSearch("☁ 分享链接样式（预签名 / Worker 短链 / 第三方短链）", "短链 预签名 链接 样式 微信", 3, _cboShortMode);
+            RegisterSearch("☁ Cloudflare Worker 短链自定义域名", "worker 域名 短链 raw cloudflare", 3, _txtWorkerUrl);
 
-            RegisterSearch("🎬 FFmpeg 路径与视频压缩默认预设", "ffmpeg 视频 压缩 h264 预设 1080p", 4, _txtFfmpegPath);
-            RegisterSearch("🌐 S3 强制直连绕过系统代理 & 分片并发线程数", "代理 proxy 直连 线程 并发 限速 上传速度", 4, _chkBypassProxy);
+            RegisterSearch("🎬 FFmpeg 可执行文件路径", "ffmpeg 路径 视频 压缩 exe", 4, _txtFfmpegPath);
+            RegisterSearch("🎬 默认启用 FFmpeg 视频压缩开关", "ffmpeg 默认 压缩 视频", 4, _chkFfmpegDefault);
+            RegisterSearch("🎬 FFmpeg 视频压缩默认预设 (H.264 / 1080p)", "ffmpeg 预设 preset h264 1080p 720p 画质 码率", 4, _cboFfmpegPreset);
+            RegisterSearch("🌐 S3 强制直连绕过系统代理", "代理 proxy 直连 绕过 系统代理", 4, _chkBypassProxy);
+            RegisterSearch("🌐 S3 分片并发上传线程数", "线程 并发 限速 上传速度 parallel", 4, _cboParallel);
             RegisterSearch("🔄 GitHub 软件版本与每日自动检查更新", "更新 版本 github 自动更新 升级 check update", 4, _chkAutoUpdate);
 
-            RegisterSearch("🔑 多 WebDAV（InfiniCLOUD / 坚果云 / Alist）与多网盘配置云同步", "webdav infinicloud 坚果云 alist nextcloud onedrive googledrive google 百度 dropbox 同步 备份 密码 auth broker 直连 免域名", 5, _cloudSync);
-            RegisterSearch("🔐 导入 / 导出 S3 加密密钥包 (config.enc)", "config.enc 导入 导出 加密 密钥包 换机", 5, _btnImportEnc);
+            if (_cloudSync != null)
+            {
+                RegisterSearch("🔑 配置云同步渠道选择（WebDAV / Google Drive / OneDrive / S3）", "同步 渠道 onedrive googledrive google 百度 dropbox s3 webdav 备份", 5, _cloudSync.SyncChannelControl);
+                RegisterSearch("🔑 多 WebDAV 服务商档案切换（InfiniCLOUD / 坚果云 / Alist / Nextcloud）", "webdav infinicloud 坚果云 alist nextcloud nas 预设 档案", 5, _cloudSync.WebDavPresetControl);
+                RegisterSearch("🔑 WebDAV 地址 / 自建 Auth Broker 中转地址", "webdav 地址 url auth broker 中转 域名", 5, _cloudSync.SyncTargetControl);
+                RegisterSearch("🔑 WebDAV 登录账号（用户名 / 邮箱）", "webdav 账号 用户名 邮箱 user", 5, _cloudSync.WebDavUserControl);
+                RegisterSearch("🔑 WebDAV 应用密码 / 授权码", "webdav 密码 授权码 应用密码 password", 5, _cloudSync.WebDavPassControl);
+                RegisterSearch("🔑 端到端加密同步口令 (PBKDF2-SHA256)", "同步 口令 加密 密码 passphrase pbkdf2", 5, _cloudSync.SyncPassphraseControl);
+                RegisterSearch("🔑 免域名直连 OAuth 授权向导（Google / OneDrive / Dropbox）", "oauth 直连 免域名 pkce client_id 授权 登录 绑定", 5, _cloudSync.OAuthDirectButton);
+                RegisterSearch("🔑 V2rayN 目录路径（顺带加密同步配置）", "v2rayn 目录 代理 同步 路径", 5, _cloudSync.V2rayNDirControl);
+                RegisterSearch("🔑 立即加密备份 / 还原云端配置快照", "加密备份 还原 备份列表 快照 换机", 5, _cloudSync.SyncPushButton);
+            }
+            RegisterSearch("🔐 导入 / 导出 S3 离线加密密钥包 (config.enc)", "config.enc 导入 导出 离线 密钥包 换机", 5, _btnImportEnc);
         }
 
         void OnSearchTextChanged(object sender, EventArgs e)
@@ -591,9 +616,12 @@ namespace ContextToolbox
             var page = _tabs.SelectedTab;
             if (entry.Target != null && !entry.Target.IsDisposed)
             {
-                try { if (page != null) page.ScrollControlIntoView(entry.Target); } catch { }
-                try { entry.Target.Focus(); } catch { }
-                FlashHighlightControl(entry.Target);
+                Control highlightTarget = entry.Target;
+                if (!highlightTarget.Visible && entry.TabIndex == 5 && _cloudSync != null)
+                    highlightTarget = _cloudSync.SyncChannelControl ?? (Control)_cloudSync;
+                try { if (page != null && highlightTarget != null) page.ScrollControlIntoView(highlightTarget); } catch { }
+                try { if (highlightTarget != null && highlightTarget.CanFocus) highlightTarget.Focus(); } catch { }
+                FlashHighlightControl(highlightTarget);
             }
             _lblFooterMsg.ForeColor = UiTheme.Primary;
             _lblFooterMsg.Text = "🔍 已定位到：" + entry.Title;

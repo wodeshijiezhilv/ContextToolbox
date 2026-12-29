@@ -7,6 +7,9 @@
        单文件图形化自解压安装器（内嵌编译好的二进制，免 PowerShell、免 csc.exe、绝不含私人密钥）。
        双击后可选任意磁盘（如 D:\右键工具箱），1 秒自动释放全部 exe + 便携目录结构（config/data/logs/modules/backups）+ 注册右键菜单！
 #>
+param(
+    [switch]$SkipSelfTest
+)
 $ErrorActionPreference = 'Stop'
 $root      = $PSScriptRoot
 $srcDir    = Join-Path $root 'src'
@@ -59,12 +62,22 @@ if (Test-Path -LiteralPath $cpCs) {
 $distMain = Join-Path $distDir 'ContextToolbox.exe'
 $mainSources = @(Get-ChildItem -LiteralPath $srcDir -Filter '*.cs' | Sort-Object Name | Select-Object -ExpandProperty FullName)
 $refs = 'System.dll,System.Core.dll,System.Xml.dll,System.Drawing.dll,System.Windows.Forms.dll,System.Runtime.Serialization.dll,System.IO.Compression.dll,System.IO.Compression.FileSystem.dll'
-$log2 = & $csc /nologo /codepage:65001 /optimize+ /platform:x64 /target:winexe `
+$log2 = & $csc /nologo /codepage:65001 /optimize+ /platform:x64 /target:winexe /warn:4 /warnaserror+ `
     /reference:$refs /out:$distMain $iconArg $mainSources 2>&1
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $distMain)) {
-    Write-Host ($log2 -join "`r`n") -ForegroundColor Red; throw "ContextToolbox 编译失败"
+    Write-Host ($log2 -join "`r`n") -ForegroundColor Red; throw "ContextToolbox 编译失败（含 /warnaserror+ 门禁）"
 }
 Write-Host ("  ✔ dist\ContextToolbox.exe ({0:N0} B) + FastCopyEngine.exe ({1:N0} B)" -f (Get-Item $distMain).Length, (Get-Item $distEngine).Length) -ForegroundColor Green
+
+if (-not $SkipSelfTest) {
+    $selfTestScript = Join-Path $root 'tests\Run-SelfTests.ps1'
+    if (Test-Path -LiteralPath $selfTestScript) {
+        Write-Host ''
+        Write-Host '=== 2.5 发布门禁：运行零依赖自测套件（失败立即中止打包）===' -ForegroundColor Cyan
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $selfTestScript
+        if ($LASTEXITCODE -ne 0) { throw "发布门禁自测未通过（exit=$LASTEXITCODE），已中止打包！" }
+    }
+}
 
 Write-Host ''
 Write-Host '=== 3. 打包单文件图形化自解压安装器（dist\ContextToolbox_amd64-Setup.exe & dist\右键工具箱.exe）===' -ForegroundColor Cyan
@@ -708,26 +721,26 @@ $setupCs = Join-Path ([System.IO.Path]::GetTempPath()) 'ContextToolbox_SingleExe
 $setupCode = $setupTemplate.Replace('__APP_VERSION__', $appVersion)
 [System.IO.File]::WriteAllText($setupCs, $setupCode, (New-Object System.Text.UTF8Encoding($true)))
 
-$setupExe     = Join-Path $root 'ContextToolbox_amd64-Setup.exe'
 $distSetupExe = Join-Path $distDir 'ContextToolbox_amd64-Setup.exe'
 $portableExe  = Join-Path $distDir '右键工具箱.exe'
 $setupRefs    = 'System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll,System.IO.Compression.dll,System.IO.Compression.FileSystem.dll'
 $resArg       = "/resource:$bundleZip,bundle.zip"
 
 $log3 = & $csc /nologo /codepage:65001 /optimize+ /platform:x64 /target:winexe `
-    /reference:$setupRefs $resArg $iconArg /out:$setupExe $setupCs 2>&1
+    /reference:$setupRefs $resArg $iconArg /out:$distSetupExe $setupCs 2>&1
 Remove-Item -LiteralPath $setupCs -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $bundleZip -Force -ErrorAction SilentlyContinue
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $setupExe)) {
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $distSetupExe)) {
     Write-Host ($log3 -join "`r`n") -ForegroundColor Red; throw "单文件安装器编译失败"
 }
 
-Copy-Item -LiteralPath $setupExe -Destination $distSetupExe -Force
-Copy-Item -LiteralPath $setupExe -Destination $portableExe -Force
+Copy-Item -LiteralPath $distSetupExe -Destination $portableExe -Force
 
-# 清理旧名称 ContextToolbox-Setup.exe 防止混用
-$legacySetup = Join-Path $root 'ContextToolbox-Setup.exe'
-if (Test-Path -LiteralPath $legacySetup) { Remove-Item -LiteralPath $legacySetup -Force -ErrorAction SilentlyContinue }
+# 清理仓库根目录历史安装包，防止与 dist\ 产物混用或污染仓库
+foreach ($staleName in @('ContextToolbox-Setup.exe', 'ContextToolbox_amd64-Setup.exe')) {
+    $stalePath = Join-Path $root $staleName
+    if (Test-Path -LiteralPath $stalePath) { Remove-Item -LiteralPath $stalePath -Force -ErrorAction SilentlyContinue }
+}
 
 # 生成 SHA256SUMS.txt 供 GitHub Release 自动更新强校验
 $sumsPath = Join-Path $distDir 'SHA256SUMS.txt'
@@ -741,7 +754,7 @@ foreach ($artPath in @($distBinZip, $distSetupExe, $portableExe)) {
 }
 [System.IO.File]::WriteAllLines($sumsPath, $sumsLines.ToArray(), (New-Object System.Text.UTF8Encoding($false)))
 
-$sz = (Get-Item -LiteralPath $setupExe).Length
+$sz = (Get-Item -LiteralPath $distSetupExe).Length
 Write-Host ("  ✔ 已生成单文件无损安装器：dist\ContextToolbox_amd64-Setup.exe & dist\右键工具箱.exe（{0:N0} 字节）" -f $sz) -ForegroundColor Green
 Write-Host ("  ✔ 已生成纯净更新包：{0}" -f [System.IO.Path]::GetFileName($distBinZip)) -ForegroundColor Green
 Write-Host ("  ✔ 已生成校验摘要：dist\SHA256SUMS.txt") -ForegroundColor Green

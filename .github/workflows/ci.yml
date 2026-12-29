@@ -1,0 +1,24 @@
+name: Windows CI (csc + dotnet + SelfTests)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run BOM/CRLF check, csc /warnaserror+ build, and SelfTests
+        shell: powershell
+        run: |
+          .\tests\Run-SelfTests.ps1
+
+      - name: Cross-verify dotnet build (net48 / TreatWarningsAsErrors)
+        shell: powershell
+        run: |
+          dotnet build ContextToolbox.csproj -c Release /p:TreatWarningsAsErrors=true
