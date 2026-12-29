@@ -586,7 +586,7 @@ namespace ContextToolbox
             if (string.IsNullOrEmpty(exePath)) exePath = Application.ExecutablePath;
             RemoveAllMenus();
 
-            // 1. 文件与文件夹级联菜单
+            // 1. 文件与文件夹二级分层级联菜单（高频操作直达第一层，低频项按功能收纳至子菜单，避免单层过长）
             foreach (string cls in new[] { "*", "Directory" })
             {
                 bool isFile = (cls == "*");
@@ -602,43 +602,56 @@ namespace ContextToolbox
                     AddSub(root, "02_move", "⚡ 极速移动到…", string.Format("\"{0}\" --local-move \"%1\"", exePath), exePath, false);
                     needSep = true;
                 }
-                if (settings.EnableAltare && isFile)
+                if (isFile)
                 {
-                    AddSub(root, "03_up7", "☁ 后台队列分享（Altare · 7 天）", string.Format("\"{0}\" --upload-bg --days 7 \"%1\"", exePath), exePath, needSep);
-                    AddSub(root, "04_upcmp", "☁ 后台 FFmpeg 压缩分享（7 天）", string.Format("\"{0}\" --upload-bg --days 7 --compress \"%1\"", exePath), exePath, false);
-                    AddSub(root, "05_upask", "☁ 上传并自选天数 / 压缩…", string.Format("\"{0}\" --upload-ask \"%1\"", exePath), exePath, false);
+                    if (settings.EnableAltare)
+                    {
+                        string sendGrp = AddSubGroup(root, "03_sharegrp", "📦 发送与云端分享", exePath, needSep);
+                        AddSub(sendGrp, "01_devsend", "📦 发送到我的设备（自动直传 / 切片）", string.Format("\"{0}\" --split-send \"%1\"", exePath), exePath, false);
+                        AddSub(sendGrp, "02_up7",     "☁ 后台队列分享（7 天）", string.Format("\"{0}\" --upload-bg --days 7 \"%1\"", exePath), exePath, true);
+                        AddSub(sendGrp, "03_upcmp",   "☁ 后台 FFmpeg 压缩分享（7 天）", string.Format("\"{0}\" --upload-bg --days 7 --compress \"%1\"", exePath), exePath, false);
+                        AddSub(sendGrp, "04_upask",   "☁ 上传并自选天数 / 压缩…", string.Format("\"{0}\" --upload-ask \"%1\"", exePath), exePath, false);
+                    }
+                    else
+                    {
+                        AddSub(root, "03_devsend", "📦 发送到我的设备（自动直传 / 切片）", string.Format("\"{0}\" --split-send \"%1\"", exePath), exePath, needSep);
+                    }
                     needSep = true;
                 }
                 if (settings.EnableUnlocker)
                 {
-                    AddSub(root, "06a_unlocknow", "🔓 一键解除占用（静默直通）", string.Format("\"{0}\" --unlock-now \"%1\"", exePath), exePath, needSep);
-                    AddSub(root, "06b_shred",     "💥 解除占用并粉碎（解锁+删除）", string.Format("\"{0}\" --unlock-shred \"%1\"", exePath), exePath, false);
-                    AddSub(root, "06c_unlockui",  "🔓 打开占用解锁面板…", string.Format("\"{0}\" --unlock \"%1\"", exePath), exePath, false);
+                    AddSub(root, "04_unlocknow", "🔓 一键解除占用（静默直通）", string.Format("\"{0}\" --unlock-now \"%1\"", exePath), exePath, needSep);
+                    string ulGrp = AddSubGroup(root, "05_unlockgrp", "🔓 更多解锁操作", exePath, false);
+                    AddSub(ulGrp, "01_shred",    "💥 解除占用并粉碎（解锁+删除）", string.Format("\"{0}\" --unlock-shred \"%1\"", exePath), exePath, false);
+                    AddSub(ulGrp, "02_unlockui", "🔓 打开占用解锁面板…", string.Format("\"{0}\" --unlock \"%1\"", exePath), exePath, false);
                     needSep = true;
                 }
                 if (settings.EnableQuickTools)
                 {
-                    AddSub(root, "07_path", "📋 复制完整路径", string.Format("\"{0}\" --copypath \"%1\"", exePath), exePath, needSep);
+                    AddSub(root, "06_path", "📋 复制完整路径", string.Format("\"{0}\" --copypath \"%1\"", exePath), exePath, needSep);
                     if (isFile)
                     {
-                        AddSub(root, "08_hash", "🔑 计算 MD5 / SHA256 校验码", string.Format("\"{0}\" --hash \"%1\"", exePath), exePath, false);
-                        AddSub(root, "08g_proxylaunch", "🌐 走当前代理启动", string.Format("\"{0}\" --proxy-launch \"%1\"", exePath), exePath, false);
+                        string toolGrp = AddSubGroup(root, "07_toolgrp", "🛠 更多快捷工具", exePath, false);
+                        AddSub(toolGrp, "01_hash",        "🔑 计算 MD5 / SHA256 校验码", string.Format("\"{0}\" --hash \"%1\"", exePath), exePath, false);
+                        AddSub(toolGrp, "02_proxylaunch", "🌐 走当前代理启动", string.Format("\"{0}\" --proxy-launch \"%1\"", exePath), exePath, false);
+                        AddSub(toolGrp, "03_imgobf",      "🖼 图片混淆 / 解混淆…", string.Format("\"{0}\" --img-obf \"%1\"", exePath), exePath, false);
                     }
                     else
                     {
-                        AddSub(root, "08a_dissolve", "📂 批量解散文件夹…", string.Format("\"{0}\" --dissolve \"%1\"", exePath), exePath, false);
-                        AddSub(root, "08b_classify", "🗂 文件夹归档整理…", string.Format("\"{0}\" --classify \"%1\"", exePath), exePath, false);
-                        AddSub(root, "08c_latest",   "🕒 筛选最新时间戳文件…", string.Format("\"{0}\" --latest \"%1\"", exePath), exePath, false);
-                        AddSub(root, "08d_dirlist",  "📊 生成目录清单 (HTML/CSV)…", string.Format("\"{0}\" --dirlist \"%1\"", exePath), exePath, false);
-                        AddSub(root, "08e_aipack",   "📦 项目代码 AI 打包…", string.Format("\"{0}\" --ai-pack \"%1\"", exePath), exePath, false);
+                        string dirGrp = AddSubGroup(root, "07_dirgrp", "🗂 目录整理与打包工具", exePath, false);
+                        AddSub(dirGrp, "01_dissolve", "📂 批量解散文件夹…", string.Format("\"{0}\" --dissolve \"%1\"", exePath), exePath, false);
+                        AddSub(dirGrp, "02_classify", "🗂 文件夹归档整理…", string.Format("\"{0}\" --classify \"%1\"", exePath), exePath, false);
+                        AddSub(dirGrp, "03_latest",   "🕒 筛选最新时间戳文件…", string.Format("\"{0}\" --latest \"%1\"", exePath), exePath, false);
+                        AddSub(dirGrp, "04_dirlist",  "📊 生成目录清单 (HTML/CSV)…", string.Format("\"{0}\" --dirlist \"%1\"", exePath), exePath, false);
+                        AddSub(dirGrp, "05_aipack",   "📦 项目代码 AI 打包…", string.Format("\"{0}\" --ai-pack \"%1\"", exePath), exePath, false);
+                        AddSub(dirGrp, "06_imgobf",   "🖼 图片混淆 / 解混淆…", string.Format("\"{0}\" --img-obf \"%1\"", exePath), exePath, true);
                     }
-                    AddSub(root, "08f_imgobf", "🖼 图片混淆 / 解混淆…", string.Format("\"{0}\" --img-obf \"%1\"", exePath), exePath, false);
                     needSep = true;
                 }
                 AddSub(root, "09_center", "🧰 打开工具箱控制中心", string.Format("\"{0}\" --center", exePath), exePath, needSep);
             }
 
-            // 2. 文件夹空白处 & 桌面空白处
+            // 2. 文件夹空白处 & 桌面空白处（二级分层收敛）
             foreach (string bg in new[] { @"Directory\Background", "DesktopBackground" })
             {
                 bool isDirBg = (bg == @"Directory\Background");
@@ -648,21 +661,26 @@ namespace ContextToolbox
                 SetSz(root, "SubCommands", "");
 
                 AddSub(root, "01_center", "🧰 打开工具箱控制中心", string.Format("\"{0}\" --center", exePath), exePath, false);
-                AddSub(root, "01b_proxyhub", "🌐 代理与资源中心 (SubProbe)", string.Format("\"{0}\" --proxy-hub", exePath), exePath, false);
-                AddSub(root, "02_queue", "📥 查看双泳道传输队列", string.Format("\"{0}\" --queue", exePath), exePath, false);
+                string hubGrp = AddSubGroup(root, "02_hubgrp", "📥 传输队列与收件箱", exePath, false);
+                AddSub(hubGrp, "01_devinbox", "📦 设备直传与云端收件箱", string.Format("\"{0}\" --receive", exePath), exePath, false);
+                AddSub(hubGrp, "02_queue",    "📥 查看双泳道传输队列", string.Format("\"{0}\" --queue", exePath), exePath, false);
+                AddSub(hubGrp, "03_proxyhub", "🌐 代理与资源中心 (SubProbe)", string.Format("\"{0}\" --proxy-hub", exePath), exePath, true);
+
                 if (settings.EnableFastCopy)
                     AddSub(root, "03_undo", "↩ 撤销上次复制 / 移动", string.Format("\"{0}\" --undo", exePath), exePath, true);
                 if (settings.EnableUnlocker && isDirBg)
                 {
-                    AddSub(root, "04_unlockdirnow", "🔓 一键解除当前文件夹占用", string.Format("\"{0}\" --unlock-now \"%V\"", exePath), exePath, true);
-                    AddSub(root, "05_unlockdir",    "🔓 打开当前文件夹解锁面板…", string.Format("\"{0}\" --unlock \"%V\"", exePath), exePath, false);
+                    string ulDirGrp = AddSubGroup(root, "04_unlockdirgrp", "🔓 当前目录占用解锁", exePath, true);
+                    AddSub(ulDirGrp, "01_unlockdirnow", "🔓 一键解除当前文件夹占用", string.Format("\"{0}\" --unlock-now \"%V\"", exePath), exePath, false);
+                    AddSub(ulDirGrp, "02_unlockdir",    "🔓 打开当前文件夹解锁面板…", string.Format("\"{0}\" --unlock \"%V\"", exePath), exePath, false);
                 }
                 if (settings.EnableQuickTools && isDirBg)
                 {
-                    AddSub(root, "06a_dissolve", "📂 解散当前文件夹…", string.Format("\"{0}\" --dissolve \"%V\"", exePath), exePath, true);
-                    AddSub(root, "06b_classify", "🗂 归档整理当前目录…", string.Format("\"{0}\" --classify \"%V\"", exePath), exePath, false);
-                    AddSub(root, "06c_dirlist",  "📊 生成当前目录清单…", string.Format("\"{0}\" --dirlist \"%V\"", exePath), exePath, false);
-                    AddSub(root, "06d_aipack",   "📦 AI 打包当前项目…", string.Format("\"{0}\" --ai-pack \"%V\"", exePath), exePath, false);
+                    string orgGrp = AddSubGroup(root, "05_orgdirgrp", "🗂 整理当前目录", exePath, true);
+                    AddSub(orgGrp, "01_dissolve", "📂 解散当前文件夹…", string.Format("\"{0}\" --dissolve \"%V\"", exePath), exePath, false);
+                    AddSub(orgGrp, "02_classify", "🗂 归档整理当前目录…", string.Format("\"{0}\" --classify \"%V\"", exePath), exePath, false);
+                    AddSub(orgGrp, "03_dirlist",  "📊 生成当前目录清单…", string.Format("\"{0}\" --dirlist \"%V\"", exePath), exePath, false);
+                    AddSub(orgGrp, "04_aipack",   "📦 AI 打包当前项目…", string.Format("\"{0}\" --ai-pack \"%V\"", exePath), exePath, false);
                 }
             }
 
@@ -725,6 +743,16 @@ namespace ContextToolbox
                 }
                 catch { }
             }
+        }
+
+        static string AddSubGroup(string root, string key, string label, string icon, bool sepBefore)
+        {
+            string sub = root + @"\shell\" + key;
+            SetSz(sub, "MUIVerb", label);
+            SetSz(sub, "Icon", icon);
+            SetSz(sub, "SubCommands", "");
+            if (sepBefore) SetDword(sub, "CommandFlags", 0x20);
+            return sub;
         }
 
         static void AddSub(string root, string key, string label, string cmd, string icon, bool sepBefore)

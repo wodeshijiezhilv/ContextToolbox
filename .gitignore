@@ -1,5 +1,7 @@
 # 构建产物（安装包走 GitHub Releases，不进仓库）
 dist/
+bin/
+obj/
 *.exe
 *.dll
 *.pdb
@@ -9,6 +11,7 @@ config/
 data/
 logs/
 backups/
+bak_*/
 modules/
 *.local.json
 secrets*.json

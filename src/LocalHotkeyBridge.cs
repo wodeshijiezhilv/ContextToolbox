@@ -19,14 +19,14 @@ namespace ContextToolbox
         [DataMember] public string Status = "running";
         [DataMember] public string Source = "";
         [DataMember] public string Dest = "";
-        [DataMember] public bool Move;
+        [DataMember] public bool Move = false;
         [DataMember] public long TotalBytes = -1;
         [DataMember] public int TotalFiles = -1;
-        [DataMember] public long CopiedBytes;
-        [DataMember] public int FilesDone;
-        [DataMember] public long SpeedBps;
+        [DataMember] public long CopiedBytes = 0;
+        [DataMember] public int FilesDone = 0;
+        [DataMember] public long SpeedBps = 0;
         [DataMember] public long EtaMs = -1;
-        [DataMember] public long ElapsedMs;
+        [DataMember] public long ElapsedMs = 0;
         [DataMember] public string Error = "";
     }
 

@@ -246,6 +246,7 @@ namespace ContextToolbox
 
         string _lastCompletedUrl;
         string _lastCompletedName;
+        string _lastReceivedFilePath;
         long _lastSaveTick;
         string _lastTrayTip;
         string _lastStatusMenuText;
@@ -299,7 +300,9 @@ namespace ContextToolbox
             _miStatus = new ToolStripMenuItem("状态：双泳道空闲") { Enabled = false };
             _miQueue = new ToolStripMenuItem("📥 查看双泳道传输队列", null, (s, e) => LaunchSelf("--queue"));
             var miCenter = new ToolStripMenuItem("🧰 打开工具箱控制中心", null, (s, e) => LaunchSelf("--center"));
-            var miCloud = new ToolStripMenuItem("☁ Altare 云端文件管理", null, (s, e) => LaunchSelf("--cloud"));
+            var miDevSend = new ToolStripMenuItem("📦 设备直传（发送到我的设备）", null, (s, e) => LaunchSelf("--split-send"));
+            var miDevInbox = new ToolStripMenuItem("📥 云端收件箱（自动接收）", null, (s, e) => LaunchSelf("--receive"));
+            var miCloud = new ToolStripMenuItem("☁ 云端对象存储管理", null, (s, e) => LaunchSelf("--cloud"));
             var miUnlock = new ToolStripMenuItem("🔓 文件占用解锁面板…", null, (s, e) => LaunchSelf("--unlock"));
             var miUndo = new ToolStripMenuItem("↩ 撤销当前树节点 (Alt+Z / Ctrl+Z)", null, (s, e) => LaunchSelf("--undo"));
             var miRedo = new ToolStripMenuItem("↪ 重做下一节点 (Ctrl+Y)", null, (s, e) => LaunchSelf("--redo"));
@@ -332,6 +335,8 @@ namespace ContextToolbox
                 _miStatus,
                 new ToolStripSeparator(),
                 miCenter,
+                miDevSend,
+                miDevInbox,
                 _miQueue,
                 miCloud,
                 miUnlock,
@@ -376,6 +381,7 @@ namespace ContextToolbox
             new Thread(CloudLaneLoop) { IsBackground = true }.Start();
             new Thread(UndoHashLoop) { IsBackground = true, Priority = ThreadPriority.BelowNormal }.Start();
             new Thread(InboxAutoMergeLoop) { IsBackground = true, Priority = ThreadPriority.BelowNormal }.Start();
+            new Thread(CloudInboxSyncLoop) { IsBackground = true, Priority = ThreadPriority.BelowNormal }.Start();
 
             if (!_queue.LocalPaused) _wakeLocal.Set();
             if (!_queue.CloudPaused) _wakeCloud.Set();
@@ -437,6 +443,27 @@ namespace ContextToolbox
 
         void OnBalloonClicked(object sender, EventArgs e)
         {
+            if (!string.IsNullOrEmpty(_lastReceivedFilePath))
+            {
+                string fp = _lastReceivedFilePath;
+                try
+                {
+                    if (File.Exists(fp))
+                    {
+                        Process.Start("explorer.exe", "/select,\"" + fp + "\"");
+                        return;
+                    }
+                    string dir = Path.GetDirectoryName(fp);
+                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                    {
+                        Process.Start("explorer.exe", "\"" + dir + "\"");
+                        return;
+                    }
+                }
+                catch { }
+                LaunchSelf("--receive");
+                return;
+            }
             if (!string.IsNullOrEmpty(_lastCompletedUrl))
             {
                 if (UiTheme.CopyTextSafe(_lastCompletedUrl))
@@ -576,7 +603,7 @@ namespace ContextToolbox
                     if (GetWindowText(hWnd, sb, sb.Capacity) > 0)
                     {
                         string title = sb.ToString();
-                        if (title.StartsWith("右键菜单工具箱 — 统一控制中心", StringComparison.Ordinal))
+                        if (title.StartsWith("右键菜单工具箱", StringComparison.Ordinal) && title.Contains("统一控制中心"))
                             found.Add(hWnd);
                     }
                     return true;
@@ -1961,20 +1988,26 @@ namespace ContextToolbox
                 {
                     if (_shutdownCts.Token.WaitHandle.WaitOne(5000)) break;
                     var devCfg = DeviceTransferConfig.Load();
-                    var roots = new List<string>();
+                    var roots = new List<KeyValuePair<string, bool>>(); // dir, isOneDriveLocal
                     if (!string.IsNullOrEmpty(devCfg.InboxDir) && Directory.Exists(devCfg.InboxDir))
                     {
                         foreach (string sub in Directory.GetDirectories(devCfg.InboxDir, "_parts_*"))
-                            roots.Add(sub);
+                            roots.Add(new KeyValuePair<string, bool>(sub, false));
                     }
                     if (!string.IsNullOrEmpty(devCfg.OneDriveInboxDir) && Directory.Exists(devCfg.OneDriveInboxDir))
                     {
                         foreach (string sub in Directory.GetDirectories(devCfg.OneDriveInboxDir))
-                            roots.Add(sub);
+                        {
+                            string bn = Path.GetFileName(sub);
+                            if (string.Equals(bn, "_devices", StringComparison.OrdinalIgnoreCase)) continue;
+                            roots.Add(new KeyValuePair<string, bool>(sub, true));
+                        }
                     }
 
-                    foreach (string dir in roots)
+                    foreach (var pair in roots)
                     {
+                        string dir = pair.Key;
+                        bool isOdLocal = pair.Value;
                         if (_shutdownCts.IsCancellationRequested) break;
                         string[] manifests = new string[0];
                         try { manifests = Directory.GetFiles(dir, "*.tbmanifest.json"); } catch { }
@@ -1984,6 +2017,15 @@ namespace ContextToolbox
                             try
                             {
                                 var mf = ChunkStreamEngine.LoadManifest(mfPath);
+                                // 关键隔离：OneDrive 同步目录里，本机发出的分卷绝不能被自己当收件合并删掉
+                                if (isOdLocal && !string.IsNullOrEmpty(mf.SenderDeviceId)
+                                    && string.Equals(mf.SenderDeviceId, devCfg.DeviceId, StringComparison.OrdinalIgnoreCase))
+                                    continue;
+                                if (isOdLocal && !string.IsNullOrEmpty(mf.TargetDeviceId)
+                                    && !string.Equals(mf.TargetDeviceId, "ALL", StringComparison.OrdinalIgnoreCase)
+                                    && !string.Equals(mf.TargetDeviceId, devCfg.DeviceId, StringComparison.OrdinalIgnoreCase))
+                                    continue;
+
                                 string notReady;
                                 if (!ChunkStreamEngine.VerifyPartsReadyToMerge(mf, dir, out notReady)) continue;
 
@@ -1993,8 +2035,24 @@ namespace ContextToolbox
                                     try { if (File.Exists(mfPath)) File.Delete(mfPath); } catch { }
                                     try { if (Directory.GetFiles(dir).Length == 0 && Directory.GetDirectories(dir).Length == 0) Directory.Delete(dir, false); } catch { }
                                 }
+                                DeviceTransferConfig.MarkReceivedAndSave(mf.TransferId);
+                                DeviceInboxStatusFile.UpsertRecord(new DeviceInboxLiveRecord
+                                {
+                                    TransferId = mf.TransferId ?? Path.GetFileNameWithoutExtension(mfPath),
+                                    FileName = mf.FileName,
+                                    TotalBytes = mf.TotalBytes,
+                                    SenderName = mf.SenderDeviceName ?? "同步盘设备",
+                                    Channel = mf.Channel ?? "onedrive_local",
+                                    Status = "done",
+                                    Percent = 100,
+                                    Message = "✔ 已通过 SHA-256 校验落盘收件箱",
+                                    OutputPath = outFile
+                                });
                                 WriteLog("[InboxMerge] 自动合并完成并校验 SHA-256：" + outFile);
-                                ShowBalloon("📦 设备直传自动合并完成", Path.GetFileName(outFile) + "\n已通过 SHA-256 校验落盘收件箱。", ToolTipIcon.Info);
+                                _lastCompletedUrl = null;
+                                _lastReceivedFilePath = outFile;
+                                ShowBalloon("📦 设备直传自动合并完成（点击定位文件）",
+                                    Path.GetFileName(outFile) + "\n保存位置：" + outFile, ToolTipIcon.Info);
                             }
                             catch (Exception ex)
                             {
@@ -2003,11 +2061,158 @@ namespace ContextToolbox
                                     failedSet.Add(mfPath);
                                     WriteLog("[InboxMerge ERROR] " + mfPath + ": " + ex.Message);
                                 }
+                                else
+                                {
+                                    WriteLog("[InboxMerge WARN] 合并暂未完成或异常（下次巡检重试）" + Path.GetFileName(mfPath) + ": " + ex.Message);
+                                }
                             }
                         }
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    WriteLog("[InboxMerge LOOP ERROR] " + ex.Message);
+                }
+            }
+        }
+
+        void CloudInboxSyncLoop()
+        {
+            // 启动延迟 4 秒再开始云端心跳与巡检，避免抢占启动资源
+            if (_shutdownCts.Token.WaitHandle.WaitOne(4000)) return;
+
+            var retryCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var nextRetryUtc = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+            DateTime lastHeartbeatUtc = DateTime.MinValue;
+
+            while (!_shutdownCts.IsCancellationRequested)
+            {
+                int pollSec = 15;
+                try
+                {
+                    var devCfg = DeviceTransferConfig.Load();
+                    pollSec = Math.Max(8, Math.Min(300, devCfg.PollIntervalSeconds));
+                    var appCfg = AppConfig.LoadUnified();
+                    var hubCfg = ProxyHubConfig.Load();
+                    var readyChannels = CloudDeviceInboxEngine.ListReadyCloudChannels(appCfg);
+
+                    // 每 3 分钟在所有已登录云端渠道登记一次本机名片，供对端直接选择设备发送
+                    if ((DateTime.UtcNow - lastHeartbeatUtc).TotalMinutes >= 3)
+                    {
+                        CloudDeviceInboxEngine.HeartbeatAllReadyChannels(appCfg, hubCfg, devCfg);
+                        lastHeartbeatUtc = DateTime.UtcNow;
+                    }
+
+                    if (!devCfg.IsAutoReceiveEnabled)
+                    {
+                        DeviceInboxStatusFile.UpdatePollNote("自动静默接收已关闭（可在收件箱手动拉取）");
+                    }
+                    else if (readyChannels.Count == 0)
+                    {
+                        DeviceInboxStatusFile.UpdatePollNote("尚未绑定 Google Drive / OneDrive / S3 账号");
+                    }
+                    else
+                    {
+                        var polledNames = new List<string>();
+                        foreach (string ch in readyChannels)
+                        {
+                            if (_shutdownCts.IsCancellationRequested) break;
+                            polledNames.Add(CloudDeviceInboxEngine.GetChannelDisplayName(ch));
+                            List<CloudInboxItem> pending;
+                            try
+                            {
+                                pending = CloudDeviceInboxEngine.ListPendingManifests(ch, appCfg, hubCfg, devCfg);
+                            }
+                            catch (Exception ex)
+                            {
+                                WriteLog(string.Format("[CloudInbox] 巡检 {0} 失败：{1}", ch, ex.Message));
+                                continue;
+                            }
+
+                            foreach (var item in pending)
+                            {
+                                if (_shutdownCts.IsCancellationRequested) break;
+                                if (item == null || item.Manifest == null) continue;
+                                if (item.IsMine || !item.IsForMe || item.AlreadyReceived) continue;
+
+                                string tid = item.Manifest.TransferId ?? "";
+                                if (string.IsNullOrEmpty(tid)) continue;
+
+                                int fails;
+                                retryCounts.TryGetValue(tid, out fails);
+                                if (fails >= 3) continue;
+                                DateTime notBefore;
+                                if (nextRetryUtc.TryGetValue(tid, out notBefore) && DateTime.UtcNow < notBefore) continue;
+
+                                string sender = string.IsNullOrEmpty(item.Manifest.SenderDeviceName) ? "另一台设备" : item.Manifest.SenderDeviceName;
+                                WriteLog(string.Format("[CloudInbox] 发现新直传任务：[{0}] {1} ({2}) 来自 {3}",
+                                    ch, item.Manifest.FileName, FormatUtil.FormatBytes(item.Manifest.TotalBytes), sender));
+                                ShowBalloon("📥 收到来自 " + sender + " 的直传文件",
+                                    string.Format("{0} ({1})\n正在后台静默下载并校验合并...",
+                                        item.Manifest.FileName, FormatUtil.FormatBytes(item.Manifest.TotalBytes)),
+                                    ToolTipIcon.Info);
+
+                                try
+                                {
+                                    string outFile = CloudDeviceInboxEngine.DownloadAndMergeItem(item, appCfg, hubCfg, devCfg, _shutdownCts.Token, null);
+                                    retryCounts.Remove(tid);
+                                    nextRetryUtc.Remove(tid);
+
+                                    if (!string.IsNullOrEmpty(outFile))
+                                    {
+                                        WriteLog("[CloudInbox] 自动静默接收并合并完成：" + outFile);
+                                        _lastCompletedUrl = null;
+                                        _lastReceivedFilePath = outFile;
+                                        ShowBalloon("✅ 设备直传已自动接收（点击定位文件）",
+                                            string.Format("{0}\n来自：{1}\n完整路径：{2}",
+                                                Path.GetFileName(outFile), sender, outFile),
+                                            ToolTipIcon.Info);
+                                    }
+                                    else
+                                    {
+                                        WriteLog("[CloudInbox] 已静默推送到 IDM 队列：" + item.Manifest.FileName);
+                                        ShowBalloon("🚀 已自动加入 IDM 下载队列",
+                                            item.Manifest.FileName + "\n下载完成后将自动校验合并到收件箱。",
+                                            ToolTipIcon.Info);
+                                    }
+                                }
+                                catch (OperationCanceledException) { break; }
+                                catch (Exception ex)
+                                {
+                                    fails++;
+                                    retryCounts[tid] = fails;
+                                    nextRetryUtc[tid] = DateTime.UtcNow.AddSeconds(60 * fails);
+                                    WriteLog(string.Format("[CloudInbox ERROR] 接收 {0} 失败（第 {1} 次）：{2}", item.Manifest.FileName, fails, ex.Message));
+                                    DeviceInboxStatusFile.UpsertRecord(new DeviceInboxLiveRecord
+                                    {
+                                        TransferId = tid,
+                                        FileName = item.Manifest.FileName,
+                                        TotalBytes = item.Manifest.TotalBytes,
+                                        SenderName = sender,
+                                        Channel = ch,
+                                        Status = "error",
+                                        Percent = 0,
+                                        Message = "下载失败（" + fails + "/3）：" + ex.Message
+                                    });
+                                    if (fails == 1 || fails >= 3)
+                                    {
+                                        ShowBalloon("⚠ 设备直传自动接收异常",
+                                            item.Manifest.FileName + "\n原因：" + ex.Message +
+                                            (fails < 3 ? "\n1 分钟后将自动重试，也可打开「云端收件箱」查看。" : "\n已重试 3 次失败，请在「云端收件箱」手动重试。"),
+                                            ToolTipIcon.Warning);
+                                    }
+                                }
+                            }
+                        }
+                        DeviceInboxStatusFile.UpdatePollNote("已自动巡检：" + string.Join(" / ", polledNames.ToArray()));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    WriteLog("[CloudInbox LOOP ERROR] " + ex.Message);
+                }
+
+                if (_shutdownCts.Token.WaitHandle.WaitOne(pollSec * 1000)) break;
             }
         }
     }

@@ -10,7 +10,8 @@ param(
 
 $dir = $PSScriptRoot
 $files = Get-ChildItem -LiteralPath $dir -Recurse -File | Where-Object {
-    $_.Extension -in '.ps1', '.cs', '.bat'
+    $_.Extension -in '.ps1', '.cs', '.bat' -and
+    $_.FullName -notmatch '\\(bin|obj|dist|backups|\.git)\\'
 } | Sort-Object FullName
 
 $fixed = 0

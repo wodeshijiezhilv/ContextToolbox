@@ -21,10 +21,12 @@ namespace ContextToolbox
 
         // 顶部统一状态栏
         Panel _topBar;
-        Label _lblDaemonBadge;
-        Label _lblBucketBadge;
-        Button _btnStartDaemon;
+        Label _lblApp;
+        Panel _searchHost;
+        TextBox _txtTopSearch;
+        Button _btnDeviceTransfer;
         Button _btnAccountSync;
+        Button _btnStartDaemon;
         Button _btnCheckUpdate;
         Button _btnSettings;
         readonly bool _justUpgraded;
@@ -179,44 +181,65 @@ namespace ContextToolbox
             _topBar.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, _topBar.ClientRectangle, UiTheme.CardBorder, 6);
             _topBar.Resize += (s, e) => { _topBar.Invalidate(); LayoutTopBar(); };
 
-            var lblApp = new Label
+            _lblApp = new Label
             {
                 Location = new Point(16, 14),
-                Size = new Size(208, 24),
+                Size = new Size(176, 24),
                 Font = UiTheme.FontBold(11.5F),
                 ForeColor = UiTheme.Primary,
                 Text = "🧰 右键菜单工具箱"
             };
 
-            _lblDaemonBadge = new Label
+            // 顶栏居中紧凑搜索框（适配约 6 字输入，回车直接带关键词跳至统一设置搜索）
+            _searchHost = new Panel
             {
-                Location = new Point(228, 16),
-                Size = new Size(160, 22),
-                Font = UiTheme.FontRegular(8.4F),
-                BackColor = UiTheme.SuccessSoft,
-                ForeColor = UiTheme.Success,
-                TextAlign = ContentAlignment.MiddleCenter,
-                Text = "● 单托盘守护检测中..."
+                Location = new Point(360, 12),
+                Size = new Size(156, 30),
+                BackColor = Color.FromArgb(245, 247, 250)
             };
+            _searchHost.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, _searchHost.ClientRectangle, UiTheme.CardBorder, 6);
 
-            _lblBucketBadge = new Label
+            var lblSearchIcon = new Label
             {
-                Location = new Point(394, 16),
-                Size = new Size(250, 22),
-                Font = UiTheme.FontRegular(8.4F),
-                BackColor = UiTheme.PrimarySoft,
-                ForeColor = UiTheme.Primary,
+                Location = new Point(7, 5),
+                Size = new Size(20, 20),
+                Font = UiTheme.FontRegular(8.8F),
+                ForeColor = UiTheme.TextSub,
+                BackColor = Color.Transparent,
                 TextAlign = ContentAlignment.MiddleCenter,
-                AutoEllipsis = true,
                 Cursor = Cursors.Hand,
-                Text = ""
+                Text = "🔍"
             };
-            _lblBucketBadge.Click += (s, e) => { if (_tabs.TabPages.Contains(_tabCloud)) _tabs.SelectedTab = _tabCloud; };
+            lblSearchIcon.Click += (s, e) => TriggerTopBarSearch();
 
-            _btnAccountSync = UiTheme.CreateButton("🔑 账号与同步", 650, 12, 112, 30, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            _txtTopSearch = new TextBox
+            {
+                Location = new Point(28, 6),
+                Size = new Size(120, 20),
+                BorderStyle = BorderStyle.None,
+                BackColor = Color.FromArgb(245, 247, 250),
+                ForeColor = UiTheme.TextMain,
+                Font = UiTheme.FontRegular(9.0F)
+            };
+            UiTheme.SetPlaceholder(_txtTopSearch, "搜索设置…");
+            _txtTopSearch.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    e.Handled = true;
+                    TriggerTopBarSearch();
+                }
+            };
+            _searchHost.Controls.AddRange(new Control[] { lblSearchIcon, _txtTopSearch });
+
+            _btnDeviceTransfer = UiTheme.CreateButton("📦 设备直传", 550, 12, 92, 30, UiTheme.TealSoft, UiTheme.Teal, true);
+            _btnDeviceTransfer.Click += (s, e) => { using (var f = new LargeFileTransferForm(null, 0)) f.ShowDialog(this); };
+
+            _btnAccountSync = UiTheme.CreateButton("🔑 账号同步", 648, 12, 94, 30, UiTheme.PrimarySoft, UiTheme.Primary, true);
             _btnAccountSync.Click += (s, e) => OpenSettingsAtTab(5);
 
-            _btnCheckUpdate = UiTheme.CreateButton("🔄 检查更新", 768, 12, 92, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnCheckUpdate = UiTheme.CreateButton("🔄 检查更新", 748, 12, 90, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             _btnCheckUpdate.Click += (s, e) =>
             {
                 _btnCheckUpdate.Enabled = false;
@@ -227,14 +250,14 @@ namespace ContextToolbox
                 });
             };
 
-            _btnStartDaemon = UiTheme.CreateButton("▶ 启动守护", 866, 12, 86, 30, UiTheme.SuccessSoft, UiTheme.Success, true);
+            _btnStartDaemon = UiTheme.CreateButton("▶ 启动守护", 844, 12, 86, 30, UiTheme.SuccessSoft, UiTheme.Success, true);
             _btnStartDaemon.Visible = false;
             _btnStartDaemon.Click += (s, e) => ThreadPool.QueueUserWorkItem(_ => { DaemonClient.EnsureDaemonStarted(); UiInvoke(PollQueueOnce); });
 
             _btnSettings = UiTheme.CreateButton("⚙ 统一设置", 930, 12, 90, 30, UiTheme.Primary, Color.White, true);
             _btnSettings.Click += OnOpenSettings;
 
-            _topBar.Controls.AddRange(new Control[] { lblApp, _lblDaemonBadge, _lblBucketBadge, _btnAccountSync, _btnCheckUpdate, _btnStartDaemon, _btnSettings });
+            _topBar.Controls.AddRange(new Control[] { _lblApp, _searchHost, _btnDeviceTransfer, _btnAccountSync, _btnCheckUpdate, _btnStartDaemon, _btnSettings });
             LayoutTopBar();
 
             // 主页签容器
@@ -355,13 +378,16 @@ namespace ContextToolbox
             _chkOvCloud = new CheckBox { Location = new Point(18, 46), Size = new Size(436, 24), Font = UiTheme.FontBold(9F), Text = "开启云端右键上传、队列分享与云端文件管理" };
             _chkOvCloud.CheckedChanged += OnOverviewModuleChanged;
             _lblOvCloudDesc = new Label { Location = new Point(18, 78), Size = new Size(440, 100), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Font = UiTheme.FontRegular(8.5F), ForeColor = UiTheme.TextSub };
-            var btnOvCloudCfg = UiTheme.CreateButton("🔑 配置 / 切换云商", 18, 190, 142, 32, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            var btnOvCloudCfg = UiTheme.CreateButton("🔑 配置 / 切换云商", 18, 190, 134, 32, UiTheme.PrimarySoft, UiTheme.Primary, true);
             btnOvCloudCfg.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             btnOvCloudCfg.Click += (s, e) => OpenSettingsAtTab(3);
-            _btnOvCloudMgr = UiTheme.CreateButton("☁ 打开云端管理", 168, 190, 128, 32, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnOvCloudMgr = UiTheme.CreateButton("☁ 云端管理", 158, 190, 108, 32, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             _btnOvCloudMgr.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             _btnOvCloudMgr.Click += (s, e) => { if (_tabs.TabPages.Contains(_tabCloud)) _tabs.SelectedTab = _tabCloud; };
-            c2.Controls.AddRange(new Control[] { h2, _chkOvCloud, _lblOvCloudDesc, btnOvCloudCfg, _btnOvCloudMgr });
+            var btnOvDevTransfer = UiTheme.CreateButton("📦 设备直传与收件箱", 272, 190, 152, 32, UiTheme.TealSoft, UiTheme.Teal, true);
+            btnOvDevTransfer.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            btnOvDevTransfer.Click += (s, e) => { using (var f = new LargeFileTransferForm(null, 0)) f.ShowDialog(this); };
+            c2.Controls.AddRange(new Control[] { h2, _chkOvCloud, _lblOvCloudDesc, btnOvCloudCfg, _btnOvCloudMgr, btnOvDevTransfer });
 
             // 卡片 3: Unlocker 文件解锁
             var c3 = CreateOverviewCard(0, 5, 5, 0);
@@ -405,7 +431,7 @@ namespace ContextToolbox
 
         Panel CreateOverviewCard(int ml, int mt, int mr, int mb)
         {
-            var card = new Panel { Dock = DockStyle.Fill, Margin = new Padding(ml, mt, mr, mb), BackColor = UiTheme.CardBg };
+            var card = new Panel { Size = new Size(480, 238), Dock = DockStyle.Fill, Margin = new Padding(ml, mt, mr, mb), BackColor = UiTheme.CardBg };
             card.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, card.ClientRectangle, UiTheme.CardBorder, 6);
             card.Resize += (s, e) => card.Invalidate();
             return card;
@@ -464,24 +490,6 @@ namespace ContextToolbox
                 if (cur != null && desired.Contains(cur)) _tabs.SelectedTab = cur;
             }
 
-            if (!_cfg.Settings.EnableAltare)
-            {
-                _lblBucketBadge.Text = "云端分享：已关闭";
-                _lblBucketBadge.BackColor = Color.FromArgb(238, 240, 243);
-                _lblBucketBadge.ForeColor = UiTheme.TextSub;
-            }
-            else if (_cfg.HasCloudCredentials())
-            {
-                _lblBucketBadge.Text = _cfg.ProviderShortName + " · " + _cfg.Bucket;
-                _lblBucketBadge.BackColor = UiTheme.PrimarySoft;
-                _lblBucketBadge.ForeColor = UiTheme.Primary;
-            }
-            else
-            {
-                _lblBucketBadge.Text = _cfg.ProviderShortName + "：尚未配置密钥";
-                _lblBucketBadge.BackColor = UiTheme.WarningSoft;
-                _lblBucketBadge.ForeColor = UiTheme.Warning;
-            }
         }
 
         // =====================================================================
@@ -986,18 +994,18 @@ namespace ContextToolbox
             var btnCopyPathNow = UiTheme.CreateButton("📋 复制路径", 248, 102, 102, 28, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             btnCopyPathNow.Click += (s, e) => { if (UiTheme.CopyTextSafe(_txtToolTarget.Text.Trim())) btnCopyPathNow.Text = "✔ 已复制"; };
 
-            var btnSplitTransfer = UiTheme.CreateButton("📦 大文件切片与设备直传", 360, 102, 184, 28, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            var btnSplitTransfer = UiTheme.CreateButton("📦 设备直传（发送 / 切片）", 360, 102, 184, 28, UiTheme.PrimarySoft, UiTheme.Primary, true);
             btnSplitTransfer.Click += (s, e) =>
             {
                 string t = (_txtToolTarget.Text ?? "").Trim().Trim('"');
                 using (var f = new LargeFileTransferForm(File.Exists(t) ? t : null, 0)) f.ShowDialog(this);
             };
 
-            var btnRecvTransfer = UiTheme.CreateButton("📥 B机接收/自动合并", 552, 102, 152, 28, UiTheme.SuccessSoft, UiTheme.Success, true);
+            var btnRecvTransfer = UiTheme.CreateButton("📥 云端收件箱", 552, 102, 126, 28, UiTheme.SuccessSoft, UiTheme.Success, true);
             btnRecvTransfer.Click += (s, e) =>
             {
                 string t = (_txtToolTarget.Text ?? "").Trim().Trim('"');
-                using (var f = new LargeFileTransferForm(File.Exists(t) ? t : null, 2)) f.ShowDialog(this);
+                using (var f = new LargeFileTransferForm(File.Exists(t) ? t : null, 1)) f.ShowDialog(this);
             };
 
             cardUnlock.Controls.AddRange(new Control[] { lblUH, lblUS, _txtToolTarget, btnPickF, btnPickD, btnOpenUnlocker, btnHashNow, btnCopyPathNow, btnSplitTransfer, btnRecvTransfer });
@@ -1132,9 +1140,6 @@ namespace ContextToolbox
             if (!_lastDaemonRunning.HasValue || _lastDaemonRunning.Value != running)
             {
                 _lastDaemonRunning = running;
-                _lblDaemonBadge.Text = running ? "● 单托盘守护运行中" : "○ 托盘守护未启动";
-                _lblDaemonBadge.BackColor = running ? UiTheme.SuccessSoft : Color.FromArgb(238, 240, 243);
-                _lblDaemonBadge.ForeColor = running ? UiTheme.Success : UiTheme.TextSub;
                 _btnStartDaemon.Visible = !running;
                 LayoutTopBar();
             }
@@ -2075,12 +2080,6 @@ namespace ContextToolbox
                     syncSummary = (acct != null && acct.IsBound)
                         ? (CloudAuthClient.GetProviderLabel(syncCh) + "✔")
                         : (CloudAuthClient.GetProviderLabel(syncCh) + "未绑");
-                    if (_btnAccountSync != null)
-                        _btnAccountSync.Text = (acct != null && acct.IsBound) ? ("🔑 " + CloudAuthClient.GetProviderLabel(syncCh)) : "🔑 账号与同步";
-                }
-                else if (_btnAccountSync != null)
-                {
-                    _btnAccountSync.Text = "🔑 账号与同步";
                 }
 
                 _lblOvHealth.Text = string.Format(
@@ -2198,17 +2197,62 @@ namespace ContextToolbox
                 _btnAccountSync.Location = new Point(right, y);
             }
 
-            if (_lblBucketBadge != null)
+            if (_btnDeviceTransfer != null)
             {
-                int avail = right - 8 - _lblBucketBadge.Left;
-                _lblBucketBadge.Visible = avail >= 48;
-                if (avail >= 48) _lblBucketBadge.Size = new Size(avail, _lblBucketBadge.Height);
+                right -= gap + _btnDeviceTransfer.Width;
+                _btnDeviceTransfer.Location = new Point(right, y);
             }
+
+            if (_searchHost != null && _lblApp != null)
+            {
+                const int targetW = 156;
+                int minX = _lblApp.Right + 12;
+                int maxX = right - 12 - targetW;
+                int idealX = (_topBar.ClientSize.Width - targetW) / 2;
+                if (maxX >= minX)
+                {
+                    _searchHost.Visible = true;
+                    if (_searchHost.Width != targetW)
+                    {
+                        _searchHost.Size = new Size(targetW, _searchHost.Height);
+                        if (_txtTopSearch != null) _txtTopSearch.Width = targetW - 36;
+                    }
+                    _searchHost.Location = new Point(Math.Max(minX, Math.Min(maxX, idealX)), y);
+                }
+                else
+                {
+                    int availW = right - 12 - minX;
+                    _searchHost.Visible = availW >= 96;
+                    if (_searchHost.Visible)
+                    {
+                        _searchHost.Location = new Point(minX, y);
+                        _searchHost.Size = new Size(Math.Min(156, availW), _searchHost.Height);
+                        if (_txtTopSearch != null) _txtTopSearch.Width = Math.Max(60, _searchHost.Width - 36);
+                    }
+                }
+            }
+        }
+
+        void TriggerTopBarSearch()
+        {
+            string q = _txtTopSearch != null ? (_txtTopSearch.Text ?? "").Trim() : "";
+            OpenSettingsAtTab(0, true, q);
+            if (_txtTopSearch != null) _txtTopSearch.Text = "";
         }
 
         void OpenSettingsAtTab(int tabIndex)
         {
-            using (var dlg = new SettingsForm(_cfg, tabIndex))
+            OpenSettingsAtTab(tabIndex, false, null);
+        }
+
+        void OpenSettingsAtTab(int tabIndex, bool focusSearch)
+        {
+            OpenSettingsAtTab(tabIndex, focusSearch, null);
+        }
+
+        void OpenSettingsAtTab(int tabIndex, bool focusSearch, string initialSearchQuery)
+        {
+            using (var dlg = new SettingsForm(_cfg, tabIndex, focusSearch, initialSearchQuery))
             {
                 if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SavedConfig != null)
                     _cfg = dlg.SavedConfig;

@@ -1,5 +1,6 @@
 ﻿// LargeFileTransferForm.cs
-// 右键菜单工具箱 —「📦 大文件分包与设备直传」窗口（纯二进制极速切片 / 云端分包直传 / IDM & 内置多线程 Range 下载自动合并）
+// 右键菜单工具箱 —「📦 设备直传与大文件分包」窗口
+// 设计理念：A 机登录 + B 机登录同一云账号（Google Drive / OneDrive / S3）→ A 机一键发送 → B 机后台静默自动下载校验合并，全程零人工传链接/复制 JSON
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -12,13 +13,39 @@ namespace ContextToolbox
 {
     internal class LargeFileTransferForm : Form
     {
-        readonly AppConfig _appCfg;
+        AppConfig _appCfg;
         readonly string _initialFile;
         readonly int _initialTab;
         DeviceTransferConfig _devCfg;
         CancellationTokenSource _cts;
+        System.Windows.Forms.Timer _liveTimer;
 
-        // Tab 0: 本地切片与合并
+        TabControl _tabs;
+
+        // Tab 0: 📤 发送到设备（云端自动直传）
+        TextBox _txtDeviceName, _txtSendSrc, _txtSendLog;
+        ComboBox _cboSendChannel, _cboTargetDevice, _cboSendDays, _cboSendMode;
+        NumericUpDown _numSendVal;
+        Label _lblSendValUnit, _lblSendPlanHint;
+        CheckBox _chkSendMergeTail;
+        Label _lblSendAuthHint, _lblSendStatus;
+        SmoothProgressBar _barSend;
+        Button _btnQuickChannelSetup, _btnRefreshDevices, _btnSendStart, _btnSendCancel, _btnCopyManifest;
+        List<DeviceCardDto> _knownDevices = new List<DeviceCardDto>();
+        readonly List<string> _sendChannelKeys = new List<string>();
+        string _lastPublishedManifestJson;
+
+        // Tab 1: 📥 云端收件箱（自动静默接收）
+        CheckBox _chkAutoReceive, _chkDelCloudAfter, _chkPreferIdm, _chkDelPartsAfter;
+        ComboBox _cboRecvThreads;
+        TextBox _txtRecvDir;
+        Label _lblInboxPollState, _lblRecvStatus;
+        DoubleBufferedListView _lvInbox;
+        SmoothProgressBar _barRecv;
+        Button _btnRefreshInbox, _btnDownloadSelected, _btnDeleteCloudSelected, _btnRecvCancel, _btnImportExternal;
+        List<CloudInboxItem> _cloudItems = new List<CloudInboxItem>();
+
+        // Tab 2: 🔪 独立本地切片 / Telegram 大包
         TextBox _txtSplitSrc, _txtSplitOut;
         RadioButton _radByCount, _radBySize;
         NumericUpDown _numParts, _numChunkMb;
@@ -26,25 +53,6 @@ namespace ContextToolbox
         Label _lblSplitPreview, _lblSplitStatus;
         SmoothProgressBar _barSplit;
         Button _btnStartSplit, _btnCancelSplit, _btnLocalMerge;
-
-        // Tab 1: A 机云端分包上传
-        TextBox _txtSendSrc, _txtSendManifestOut;
-        ComboBox _cboSendChannel, _cboSendDays, _cboSendMode;
-        NumericUpDown _numSendVal;
-        CheckBox _chkSendMergeTail, _chkSendCleanStage;
-        Label _lblSendStatus;
-        SmoothProgressBar _barSend;
-        Button _btnSendStart, _btnSendCancel, _btnCopyManifest;
-
-        // Tab 2: B 机接收下载与自动合并
-        TextBox _txtRecvDir, _txtManifestInput;
-        ComboBox _cboRecvThreads;
-        CheckBox _chkDelAfterMerge;
-        DoubleBufferedListView _lvRecvChunks;
-        Label _lblRecvInfo, _lblRecvStatus;
-        SmoothProgressBar _barRecv;
-        Button _btnIdmDl, _btnBuiltinDl, _btnMergeNow, _btnRecvCancel;
-        TransferManifestDto _loadedManifest;
 
         public LargeFileTransferForm() : this(null, 0) { }
 
@@ -60,50 +68,85 @@ namespace ContextToolbox
         void InitializeUi()
         {
             UiTheme.ApplyFormBase(this);
-            Text = "📦 大文件分包切片与设备直传（Telegram 大包 · OneDrive / S3 / Google Drive · IDM / 多线程合并）";
-            ClientSize = new Size(760, 560);
+            Text = "📦 设备直传与大文件分包（同账号自动静默互传 · Google Drive / OneDrive / S3）";
+            ClientSize = new Size(800, 624);
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(700, 520);
+            MinimumSize = new Size(760, 580);
             AllowDrop = true;
             DragEnter += (s, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
             DragDrop += OnFormDrop;
-            FormClosing += (s, e) => CancelRunning();
+            FormClosing += (s, e) =>
+            {
+                if (_liveTimer != null) { try { _liveTimer.Stop(); _liveTimer.Dispose(); } catch { } }
+                CancelRunning();
+            };
 
-            var tabs = new TabControl
+            _tabs = new TabControl
             {
                 Location = new Point(12, 12),
-                Size = new Size(736, 536),
+                Size = new Size(776, 600),
                 Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
                 Font = UiTheme.FontRegular(9.2F)
             };
 
-            var tabSplit = new TabPage(" 🔪 极速切片 / Telegram 大包 ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
-            var tabSend  = new TabPage(" 📤 云端分包直传（A机发送） ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
-            var tabRecv  = new TabPage(" 📥 IDM / 多线程接收合并（B机） ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
+            var tabDesignSize = new Size(768, 572);
+            var tabSend  = new TabPage(" 📤 发送到我的设备 ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabDesignSize };
+            var tabInbox = new TabPage(" 📥 云端收件箱（自动接收） ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabDesignSize };
+            var tabSplit = new TabPage(" 🔪 极速切片 / Telegram 大包 ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabDesignSize };
 
-            BuildSplitTab(tabSplit);
+            // 先挂载到窗体与 TabControl 再构建内部锚定控件，避免 TabPage 初始 200x100 导致裁切
+            _tabs.TabPages.AddRange(new[] { tabSend, tabInbox, tabSplit });
+            Controls.Add(_tabs);
+
             BuildSendTab(tabSend);
-            BuildRecvTab(tabRecv);
+            BuildInboxTab(tabInbox);
+            BuildSplitTab(tabSplit);
 
-            tabs.TabPages.AddRange(new[] { tabSplit, tabSend, tabRecv });
-            if (_initialTab >= 0 && _initialTab < tabs.TabPages.Count) tabs.SelectedIndex = _initialTab;
-            Controls.Add(tabs);
+            _tabs.SelectedIndexChanged += (s, e) =>
+            {
+                if (_tabs.SelectedIndex == 0) RefreshDevicesAsync();
+                else if (_tabs.SelectedIndex == 1) RefreshCloudInboxAsync();
+            };
+
+            if (_initialTab >= 0 && _initialTab < _tabs.TabPages.Count)
+                _tabs.SelectedIndex = _initialTab;
 
             if (!string.IsNullOrEmpty(_initialFile) && File.Exists(_initialFile))
             {
                 if (_initialFile.EndsWith(".tbmanifest.json", StringComparison.OrdinalIgnoreCase))
                 {
-                    tabs.SelectedIndex = 2;
-                    TryLoadManifestFile(_initialFile);
+                    _tabs.SelectedIndex = 1;
+                    Shown += (s, e) => ImportAndReceiveExternalManifestFile(_initialFile);
                 }
                 else
                 {
+                    _txtSendSrc.Text = _initialFile;
                     _txtSplitSrc.Text = _initialFile;
                     _txtSplitOut.Text = Path.GetDirectoryName(_initialFile) ?? "";
-                    _txtSendSrc.Text = _initialFile;
                     UpdateSplitPreview();
                 }
             }
+
+            Shown += (s, e) =>
+            {
+                // 打开窗口时主动上报一次本机名片并拉取对端设备 / 收件箱状态
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try { CloudDeviceInboxEngine.HeartbeatAllReadyChannels(_appCfg, ProxyHubConfig.Load(), _devCfg); } catch { }
+                    SafeUi(() =>
+                    {
+                        RefreshDevicesAsync();
+                        if (_tabs.SelectedIndex == 1) RefreshCloudInboxAsync();
+                    });
+                });
+            };
+
+            _liveTimer = new System.Windows.Forms.Timer { Interval = 2500 };
+            _liveTimer.Tick += (s, e) =>
+            {
+                if (_tabs.SelectedIndex == 1) RefreshLocalLiveStatusView();
+            };
+            _liveTimer.Start();
         }
 
         void OnFormDrop(object sender, DragEventArgs e)
@@ -112,12 +155,15 @@ namespace ContextToolbox
             if (files == null || files.Length == 0 || !File.Exists(files[0])) return;
             string f = files[0];
             if (f.EndsWith(".tbmanifest.json", StringComparison.OrdinalIgnoreCase))
-                TryLoadManifestFile(f);
+            {
+                _tabs.SelectedIndex = 1;
+                ImportAndReceiveExternalManifestFile(f);
+            }
             else
             {
+                _txtSendSrc.Text = f;
                 _txtSplitSrc.Text = f;
                 _txtSplitOut.Text = Path.GetDirectoryName(f) ?? "";
-                _txtSendSrc.Text = f;
                 UpdateSplitPreview();
             }
         }
@@ -128,24 +174,1106 @@ namespace ContextToolbox
         }
 
         // =====================================================================
-        // Tab 1: 本地零压缩极速切片 / 合并
+        // Tab 0: 📤 发送到我的设备（零人工干预直传）
         // =====================================================================
-        void BuildSplitTab(TabPage page)
+        void BuildSendTab(TabPage page)
         {
-            var card = new Panel { Dock = DockStyle.Fill, BackColor = UiTheme.CardBg, Padding = new Padding(14) };
+            var card = new Panel { Size = new Size(752, 556), Dock = DockStyle.Fill, BackColor = UiTheme.CardBg, Padding = new Padding(14) };
+            page.Controls.Add(card);
             card.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, card.ClientRectangle, UiTheme.CardBorder, 6);
 
             var lblH = new Label
             {
-                Location = new Point(16, 14), Size = new Size(670, 24),
+                Location = new Point(16, 12), Size = new Size(720, 24),
+                Font = UiTheme.FontBold(10.4F), ForeColor = UiTheme.Primary,
+                Text = "📤 同账号设备直传（A 机点发送 → B 机后台自动静默下载并校验合并，无需复制任何链接/JSON）"
+            };
+
+            // 本机设备名行
+            var lMe = new Label { Location = new Point(16, 44), Size = new Size(84, 22), Text = "本机名称:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _txtDeviceName = new TextBox { Location = new Point(104, 42), Size = new Size(190, 24), Text = _devCfg.DeviceName ?? Environment.MachineName };
+            var btnSaveName = UiTheme.CreateButton("保存名片", 300, 41, 78, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnSaveName.Click += (s, e) =>
+            {
+                string nm = (_txtDeviceName.Text ?? "").Trim();
+                if (string.IsNullOrEmpty(nm)) return;
+                _devCfg.DeviceName = nm;
+                _devCfg.Save();
+                _lblSendStatus.Text = "✔ 本机名片已更新为：" + nm + "，正在同步到云端...";
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try { CloudDeviceInboxEngine.HeartbeatAllReadyChannels(_appCfg, ProxyHubConfig.Load(), _devCfg); } catch { }
+                    SafeUi(() => _lblSendStatus.Text = "✔ 已向云端更新本机名片：" + nm);
+                });
+            };
+            var lblMeId = new Label
+            {
+                Location = new Point(388, 44), Size = new Size(348, 22), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Font = UiTheme.FontRegular(8.3F), ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft,
+                Text = "设备 ID：" + _devCfg.DeviceId + "（防自收隔离已启用）"
+            };
+
+            // 待发文件
+            var lSrc = new Label { Location = new Point(16, 78), Size = new Size(84, 22), Text = "待发文件:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _txtSendSrc = new TextBox { Location = new Point(104, 76), Size = new Size(540, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            UiTheme.SetPlaceholder(_txtSendSrc, "可直接拖拽任意大文件到此窗口，或点右侧选择文件...");
+            _txtSendSrc.TextChanged += (s, e) => UpdateSendStrategyUi();
+            var bPick = UiTheme.CreateButton("选择文件...", 652, 75, 84, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            bPick.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            bPick.Click += (s, e) =>
+            {
+                using (var ofd = new OpenFileDialog { Title = "选择要直传到对端设备的文件" })
+                    if (ofd.ShowDialog(this) == DialogResult.OK) _txtSendSrc.Text = ofd.FileName;
+            };
+
+            // 直传通道（动态展示已绑定的全部多套 WebDAV 服务商如 InfiniCLOUD / 坚果云，以及 Google Drive / OneDrive / S3）
+            var lCh = new Label { Location = new Point(16, 112), Size = new Size(84, 22), Text = "直传通道:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _cboSendChannel = new ComboBox { Location = new Point(104, 110), Size = new Size(424, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, DropDownStyle = ComboBoxStyle.DropDownList };
+            PopulateSendChannelCombo(_devCfg.DefaultChannel);
+            _cboSendChannel.SelectedIndexChanged += (s, e) =>
+            {
+                RefreshSendChannelHint();
+                RefreshDevicesAsync();
+            };
+
+            var lDays = new Label { Location = new Point(536, 112), Size = new Size(80, 22), Anchor = AnchorStyles.Top | AnchorStyles.Right, Text = "S3保留天数:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _cboSendDays = new ComboBox { Location = new Point(620, 110), Size = new Size(116, 24), Anchor = AnchorStyles.Top | AnchorStyles.Right, DropDownStyle = ComboBoxStyle.DropDownList };
+            _cboSendDays.Items.AddRange(new object[] { "1 天", "3 天", "7 天", "30 天" });
+            _cboSendDays.SelectedIndex = 2;
+
+            // 发送目标设备行
+            var lDev = new Label { Location = new Point(16, 146), Size = new Size(84, 22), Text = "发送目标:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _cboTargetDevice = new ComboBox { Location = new Point(104, 144), Size = new Size(512, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, DropDownStyle = ComboBoxStyle.DropDownList };
+            _cboTargetDevice.Items.Add("🌐 我的其他所有已登录设备（推荐 · 谁在线谁自动收）");
+            _cboTargetDevice.SelectedIndex = 0;
+
+            _btnRefreshDevices = UiTheme.CreateButton("🔄 刷新设备", 624, 143, 112, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnRefreshDevices.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnRefreshDevices.Click += (s, e) => RefreshDevicesAsync();
+
+            // 账号状态提示条
+            _lblSendAuthHint = new Label
+            {
+                Location = new Point(16, 180), Size = new Size(596, 28),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Font = UiTheme.FontRegular(8.5F), BackColor = Color.FromArgb(245, 247, 250),
+                Padding = new Padding(8, 6, 8, 4), AutoEllipsis = true
+            };
+            _btnQuickChannelSetup = UiTheme.CreateButton("🔑 绑定 / 配置", 620, 179, 116, 28, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            _btnQuickChannelSetup.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnQuickChannelSetup.Click += OnQuickChannelSetupClick;
+
+            // 智能直传 / 大文件切片策略（默认：智能自动，≤100MB 直传不切片）
+            var lMode = new Label { Location = new Point(16, 218), Size = new Size(84, 22), Text = "分包策略:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _cboSendMode = new ComboBox { Location = new Point(104, 216), Size = new Size(248, 24), DropDownStyle = ComboBoxStyle.DropDownList };
+            _cboSendMode.Items.AddRange(new object[]
+            {
+                "✨ 智能自动（≤阈值直传不切片 · 推荐）",
+                "🔪 强制均分为固定份数 (N 份)",
+                "🔪 强制按单包上限切片 (MB / 包)"
+            });
+            string initMode = (_devCfg.SendSplitMode ?? "auto").ToLowerInvariant();
+            _cboSendMode.SelectedIndex = initMode == "count" ? 1 : (initMode == "size" ? 2 : 0);
+            _numSendVal = new NumericUpDown { Location = new Point(360, 216), Size = new Size(74, 24), Minimum = 1, Maximum = 4096, Value = initMode == "count" ? _devCfg.SplitParts : (initMode == "size" ? _devCfg.MaxChunkMb : _devCfg.SmallFileNoSplitMb) };
+            _lblSendValUnit = new Label { Location = new Point(440, 218), Size = new Size(134, 22), ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft, Text = "MB 以下不切片" };
+            _chkSendMergeTail = new CheckBox { Location = new Point(578, 217), Size = new Size(158, 22), Anchor = AnchorStyles.Top | AnchorStyles.Right, Checked = _devCfg.MergeSmallTail, Text = "小尾包(<35%)并包" };
+
+            _cboSendMode.SelectedIndexChanged += (s, e) =>
+            {
+                if (_cboSendMode.SelectedIndex == 0)
+                {
+                    _numSendVal.Minimum = 1; _numSendVal.Maximum = 4096;
+                    _numSendVal.Value = Math.Max(1, Math.Min(4096, _devCfg.SmallFileNoSplitMb));
+                }
+                else if (_cboSendMode.SelectedIndex == 1)
+                {
+                    _numSendVal.Minimum = 2; _numSendVal.Maximum = 200;
+                    _numSendVal.Value = Math.Max(2, Math.Min(200, _devCfg.SplitParts));
+                }
+                else
+                {
+                    _numSendVal.Minimum = 10; _numSendVal.Maximum = 4096;
+                    _numSendVal.Value = Math.Max(10, Math.Min(4096, _devCfg.MaxChunkMb));
+                }
+                UpdateSendStrategyUi();
+            };
+            _numSendVal.ValueChanged += (s, e) => UpdateSendStrategyUi();
+            _chkSendMergeTail.CheckedChanged += (s, e) => UpdateSendStrategyUi();
+
+            _lblSendPlanHint = new Label
+            {
+                Location = new Point(16, 246), Size = new Size(720, 22), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Font = UiTheme.FontRegular(8.3F), ForeColor = UiTheme.Teal, TextAlign = ContentAlignment.MiddleLeft,
+                Text = "⚡ 智能规则：≤ 100 MB 小文件原样直传不切片；超过阈值的大文件自动零压缩分包并发传输。"
+            };
+
+            // 传输进度日志（取代晦涩的只读 JSON 大框）
+            _txtSendLog = new TextBox
+            {
+                Location = new Point(16, 272), Size = new Size(720, 148), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
+                Font = new Font("Consolas", 8.6F), BackColor = Color.FromArgb(248, 250, 252), ForeColor = UiTheme.TextMain,
+                Text = string.Format(
+                       "▶ 使用方法与通道差异：\r\n" +
+                       "  1. 通道选择：Google Drive / OneDrive API（跨网自动直传）· WebDAV（坚果云/InfiniCLOUD，免 OAuth 零域名）· 本地 OneDrive 同步盘（免翻墙）· S3 桶；\r\n" +
+                       "  2. 确保 A 机与 B 机在「设置 → 🔑 配置同步与账号」配置了同一通道，选文件后点「🚀 立即发送到对方设备」；\r\n" +
+                       "  3. 对端后台守护将在 15 秒内自动静默下载并校验合并到收件箱（本机默认收件箱：{0}），全程免人工粘贴链接！",
+                       _devCfg.InboxDir)
+            };
+
+            _barSend = new SmoothProgressBar { Location = new Point(16, 432), Size = new Size(720, 16), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+            _lblSendStatus = new Label
+            {
+                Location = new Point(16, 454), Size = new Size(720, 22), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                ForeColor = UiTheme.TextSub, Text = "就绪 — 选择文件后一键直传到对端设备。"
+            };
+
+            _btnSendStart = UiTheme.CreateButton("🚀 立即发送到对方设备", 16, 488, 214, 38, UiTheme.Primary, Color.White, true);
+            _btnSendStart.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _btnSendStart.Click += OnSendUploadClick;
+
+            _btnSendCancel = UiTheme.CreateButton("中止", 238, 488, 76, 38, UiTheme.DangerSoft, UiTheme.Danger, false);
+            _btnSendCancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _btnSendCancel.Enabled = false;
+            _btnSendCancel.Click += (s, e) => CancelRunning();
+
+            _btnCopyManifest = UiTheme.CreateButton("📋 复制清单发给未登录朋友", 522, 488, 214, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnCopyManifest.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            _btnCopyManifest.Enabled = false;
+            _btnCopyManifest.Click += (s, e) =>
+            {
+                if (!string.IsNullOrEmpty(_lastPublishedManifestJson) && UiTheme.CopyTextSafe(_lastPublishedManifestJson))
+                    _lblSendStatus.Text = "✔ 已复制 .tbmanifest.json 清单到剪贴板（发给未登录同账号的朋友导入即可）。";
+            };
+
+            card.Controls.AddRange(new Control[]
+            {
+                lblH, lMe, _txtDeviceName, btnSaveName, lblMeId,
+                lSrc, _txtSendSrc, bPick,
+                lCh, _cboSendChannel, lDays, _cboSendDays,
+                lDev, _cboTargetDevice, _btnRefreshDevices,
+                _lblSendAuthHint, _btnQuickChannelSetup,
+                lMode, _cboSendMode, _numSendVal, _lblSendValUnit, _chkSendMergeTail,
+                _lblSendPlanHint, _txtSendLog, _barSend, _lblSendStatus,
+                _btnSendStart, _btnSendCancel, _btnCopyManifest
+            });
+            RefreshSendChannelHint();
+            UpdateSendStrategyUi();
+        }
+
+        void UpdateSendStrategyUi()
+        {
+            if (_cboSendMode == null || _lblSendValUnit == null || _lblSendPlanHint == null) return;
+            int modeIdx = _cboSendMode.SelectedIndex;
+            int val = (int)_numSendVal.Value;
+            if (modeIdx == 0)
+            {
+                _lblSendValUnit.Text = "MB 以下不切片";
+                _chkSendMergeTail.Visible = false;
+            }
+            else if (modeIdx == 1)
+            {
+                _lblSendValUnit.Text = "份（固定均分）";
+                _chkSendMergeTail.Visible = false;
+            }
+            else
+            {
+                _lblSendValUnit.Text = "MB / 包上限";
+                _chkSendMergeTail.Visible = true;
+            }
+
+            string f = (_txtSendSrc != null ? _txtSendSrc.Text : "").Trim().Trim('"');
+            if (!string.IsNullOrEmpty(f) && File.Exists(f))
+            {
+                long sz = new FileInfo(f).Length;
+                if (modeIdx == 0)
+                {
+                    long thr = (long)val * 1024L * 1024L;
+                    if (sz <= thr)
+                    {
+                        _lblSendPlanHint.ForeColor = UiTheme.Success;
+                        _lblSendPlanHint.Text = string.Format("⚡ 智能判定：{0} ({1}) ≤ {2} MB → 原文件直接直传（不切片、零本地拷贝）！", Path.GetFileName(f), FormatUtil.FormatBytes(sz), val);
+                    }
+                    else
+                    {
+                        int autoParts = ComputeAutoPartCount(sz);
+                        _lblSendPlanHint.ForeColor = UiTheme.Primary;
+                        _lblSendPlanHint.Text = string.Format("📦 智能判定：{0} ({1}) > {2} MB → 将自动零压缩切为 {3} 份（约 {4}/卷）并发直传！",
+                            Path.GetFileName(f), FormatUtil.FormatBytes(sz), val, autoParts, FormatUtil.FormatBytes((sz + autoParts - 1) / autoParts));
+                    }
+                }
+                else if (modeIdx == 1)
+                {
+                    _lblSendPlanHint.ForeColor = UiTheme.Primary;
+                    _lblSendPlanHint.Text = string.Format("🔪 强制均分：{0} ({1}) → 将切为 {2} 份（约 {3}/卷）上传。", Path.GetFileName(f), FormatUtil.FormatBytes(sz), val, FormatUtil.FormatBytes((sz + val - 1) / val));
+                }
+                else
+                {
+                    var parts = ChunkStreamEngine.ComputeSplitSizes(sz, false, 10, (long)val * 1024L * 1024L, _chkSendMergeTail.Checked);
+                    _lblSendPlanHint.ForeColor = UiTheme.Primary;
+                    _lblSendPlanHint.Text = string.Format("🔪 按单包上限：{0} ({1}) → 预计切为 {2} 份（每卷 ≤ {3} MB）。", Path.GetFileName(f), FormatUtil.FormatBytes(sz), parts.Count, val);
+                }
+            }
+            else
+            {
+                _lblSendPlanHint.ForeColor = UiTheme.Teal;
+                _lblSendPlanHint.Text = modeIdx == 0
+                    ? string.Format("⚡ 智能规则：≤ {0} MB 小文件原样直传不切片（类似蓝奏云阈值）；超过 {0} MB 自动分包（2~10 份）加速传输。", val)
+                    : (modeIdx == 1 ? string.Format("🔪 强制将待发文件均分为 {0} 份上传。", val) : string.Format("🔪 强制按单卷上限 {0} MB 切片上传。", val));
+            }
+        }
+
+        static int ComputeAutoPartCount(long fileSizeBytes)
+        {
+            const long mb = 1024L * 1024L;
+            if (fileSizeBytes <= 300 * mb) return 2;
+            if (fileSizeBytes <= 800 * mb) return 4;
+            if (fileSizeBytes <= 2048 * mb) return 6;
+            if (fileSizeBytes <= 6144 * mb) return 10;
+            return (int)Math.Min(50, Math.Max(10, (fileSizeBytes + 600 * mb - 1) / (600 * mb)));
+        }
+
+        void PopulateSendChannelCombo(string preferredKey)
+        {
+            _sendChannelKeys.Clear();
+            _cboSendChannel.Items.Clear();
+
+            _sendChannelKeys.Add("gdrive");
+            _cboSendChannel.Items.Add("Google Drive 云端收件箱（同账号自动直传 · 支持免域名直连）");
+
+            _sendChannelKeys.Add("onedrive");
+            _cboSendChannel.Items.Add("OneDrive API 云端收件箱（免翻墙自动直传 · 支持免域名直连）");
+
+            var wdReady = CloudAccountStore.GetConfiguredWebDavProfiles(ProxyHubConfig.Load());
+            if (wdReady.Count > 0)
+            {
+                foreach (var wp in wdReady)
+                {
+                    var pre = WebDavPresets.Get(wp.Id);
+                    string tag = wp.Id == "infinicloud" ? "20GB+ 免月流限 · 大文件推荐" : (wp.Id == "jianguoyun" ? "国内极速 · 注意月流量上限" : "零 OAuth 自动直传");
+                    _sendChannelKeys.Add("webdav:" + wp.Id);
+                    _cboSendChannel.Items.Add(string.Format("WebDAV · {0}（{1}）", pre.ShortName, tag));
+                }
+            }
+            else
+            {
+                _sendChannelKeys.Add("webdav");
+                _cboSendChannel.Items.Add("WebDAV 云端收件箱（InfiniCLOUD / 坚果云 / Alist · 零 OAuth）");
+            }
+
+            _sendChannelKeys.Add("s3");
+            _cboSendChannel.Items.Add("S3 对象存储收件箱（Altare / R2 / 甲骨文 · 零 OAuth）");
+
+            _sendChannelKeys.Add("onedrive_local");
+            _cboSendChannel.Items.Add("OneDrive 本地同步文件夹（桌面同步盘免登录）");
+
+            string dc = (preferredKey ?? _devCfg.DefaultChannel ?? "").ToLowerInvariant();
+            var gd = CloudAccountStore.GetProfile("gdrive");
+            var od = CloudAccountStore.GetProfile("onedrive");
+            bool gdBound = gd != null && gd.IsBound;
+            bool odBound = od != null && od.IsBound;
+
+            if ((string.IsNullOrEmpty(dc) || dc == "onedrive_local") && (gdBound || odBound || wdReady.Count > 0))
+            {
+                if (gdBound) dc = "gdrive";
+                else if (odBound) dc = "onedrive";
+                else
+                {
+                    // 若同时配了 InfiniCLOUD 和坚果云，大文件直传优先默认选 InfiniCLOUD 保护坚果云 1GB 月流量
+                    var inf = wdReady.Find(p => p.Id == "infinicloud");
+                    dc = "webdav:" + (inf != null ? inf.Id : wdReady[0].Id);
+                }
+            }
+            else if (dc == "webdav" && wdReady.Count > 0)
+            {
+                var inf = wdReady.Find(p => p.Id == "infinicloud");
+                dc = "webdav:" + (inf != null ? inf.Id : wdReady[0].Id);
+            }
+
+            int pickIdx = 0;
+            for (int i = 0; i < _sendChannelKeys.Count; i++)
+            {
+                if (string.Equals(_sendChannelKeys[i], dc, StringComparison.OrdinalIgnoreCase))
+                {
+                    pickIdx = i;
+                    break;
+                }
+            }
+            _cboSendChannel.SelectedIndex = pickIdx;
+        }
+
+        string SelectedSendChannelKey()
+        {
+            int idx = _cboSendChannel != null ? _cboSendChannel.SelectedIndex : 0;
+            if (idx >= 0 && idx < _sendChannelKeys.Count) return _sendChannelKeys[idx];
+            return "gdrive";
+        }
+
+        void RefreshSendChannelHint()
+        {
+            if (_lblSendAuthHint == null) return;
+            string ch = SelectedSendChannelKey();
+            if (ch == "gdrive" || ch == "onedrive")
+            {
+                var prof = CloudAccountStore.GetProfile(ch);
+                string label = CloudAuthClient.GetProviderLabel(ch);
+                if (prof != null && prof.IsBound)
+                {
+                    _lblSendAuthHint.ForeColor = UiTheme.Success;
+                    _lblSendAuthHint.BackColor = UiTheme.SuccessSoft;
+                    _lblSendAuthHint.Text = string.Format("✔ {0} 已登录：{1}（对端登录同账号即可自动静默接收）", label, prof.AccountLabel ?? "已绑定");
+                    _btnQuickChannelSetup.Text = "🔄 切换账号";
+                }
+                else
+                {
+                    _lblSendAuthHint.ForeColor = UiTheme.Warning;
+                    _lblSendAuthHint.BackColor = UiTheme.WarningSoft;
+                    _lblSendAuthHint.Text = string.Format("⚠ 尚未登录 {0}，请点右侧「🔑 登录绑定」连接账号", label);
+                    _btnQuickChannelSetup.Text = "🔑 去登录绑定";
+                }
+            }
+            else if (CloudDeviceInboxEngine.IsWebDavChannel(ch))
+            {
+                string wdDir, wdU, wdP;
+                bool ok = CloudDeviceInboxEngine.TryGetWebDavConfig(ProxyHubConfig.Load(), ch, out wdDir, out wdU, out wdP);
+                _lblSendAuthHint.ForeColor = ok ? UiTheme.Success : UiTheme.Warning;
+                _lblSendAuthHint.BackColor = ok ? UiTheme.SuccessSoft : UiTheme.WarningSoft;
+                _lblSendAuthHint.Text = ok
+                    ? string.Format("✔ {0} 已就绪：{1}（AB 机同配置即全自动静默互传）", CloudDeviceInboxEngine.GetChannelDisplayName(ch), wdDir)
+                    : "⚠ 尚未配置 WebDAV，请点右侧在「🔑 账号与云同步」里填写地址、账号与应用密码";
+                _btnQuickChannelSetup.Text = "⚙ 管理 WebDAV";
+            }
+            else if (ch == "s3")
+            {
+                bool ok = _appCfg != null && _appCfg.HasCloudCredentials();
+                _lblSendAuthHint.ForeColor = ok ? UiTheme.Success : UiTheme.Warning;
+                _lblSendAuthHint.BackColor = ok ? UiTheme.SuccessSoft : UiTheme.WarningSoft;
+                _lblSendAuthHint.Text = ok
+                    ? string.Format("✔ S3 已就绪：{0}（桶：{1}，对端配同一桶即自动接收）", _appCfg.ProviderShortName, _appCfg.Bucket)
+                    : "⚠ 尚未填写 S3 密钥，请点右侧配置";
+                _btnQuickChannelSetup.Text = "⚙ 配置 S3";
+            }
+            else
+            {
+                bool ok = !string.IsNullOrEmpty(_devCfg.OneDriveInboxDir);
+                _lblSendAuthHint.ForeColor = ok ? UiTheme.Teal : UiTheme.Warning;
+                _lblSendAuthHint.BackColor = ok ? UiTheme.TealSoft : UiTheme.WarningSoft;
+                _lblSendAuthHint.Text = ok
+                    ? ("📁 桌面 OneDrive 同步目录：" + _devCfg.OneDriveInboxDir + "（已隔离本机，不自收）")
+                    : "⚠ 未检测到 OneDrive 本地同步目录，请点右侧指定";
+                _btnQuickChannelSetup.Text = "📂 选同步目录";
+            }
+        }
+
+        void RefreshDevicesAsync()
+        {
+            string ch = SelectedSendChannelKey();
+            _btnRefreshDevices.Enabled = false;
+            var appCfg = _appCfg;
+            var hubCfg = ProxyHubConfig.Load();
+            var devCfg = _devCfg;
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var others = new List<DeviceCardDto>();
+                try
+                {
+                    var all = CloudDeviceInboxEngine.ListKnownDevices(ch, appCfg, hubCfg, devCfg);
+                    foreach (var d in all)
+                    {
+                        if (d == null || string.IsNullOrEmpty(d.DeviceId)) continue;
+                        if (string.Equals(d.DeviceId, devCfg.DeviceId, StringComparison.OrdinalIgnoreCase)) continue;
+                        others.Add(d);
+                    }
+                }
+                catch { }
+
+                SafeUi(() =>
+                {
+                    _btnRefreshDevices.Enabled = true;
+                    _knownDevices = others;
+                    _cboTargetDevice.Items.Clear();
+                    _cboTargetDevice.Items.Add("🌐 我的其他所有已登录设备（推荐 · 谁在线谁自动收）");
+                    foreach (var d in others)
+                    {
+                        string seen = FormatFriendlySeen(d.LastSeenUtc);
+                        _cboTargetDevice.Items.Add(string.Format("💻 {0}  [{1}]  ({2})", d.DeviceName ?? d.DeviceId, d.DeviceId, seen));
+                    }
+                    _cboTargetDevice.SelectedIndex = 0;
+                });
+            });
+        }
+
+        static string FormatFriendlySeen(string utcIso)
+        {
+            DateTime dt;
+            if (!DateTime.TryParse(utcIso, null, System.Globalization.DateTimeStyles.RoundtripKind, out dt))
+                return "已登记";
+            var span = DateTime.UtcNow - dt.ToUniversalTime();
+            if (span.TotalMinutes < 5) return "刚刚在线";
+            if (span.TotalMinutes < 60) return ((int)span.TotalMinutes) + " 分钟前在线";
+            if (span.TotalHours < 24) return ((int)span.TotalHours) + " 小时前在线";
+            return dt.ToLocalTime().ToString("MM-dd HH:mm");
+        }
+
+        void OnQuickChannelSetupClick(object sender, EventArgs e)
+        {
+            string ch = SelectedSendChannelKey();
+            if (ch == "onedrive_local")
+            {
+                string picked = FolderPicker.PickFolder("选择本地 OneDrive 同步目录中的设备收件箱文件夹");
+                if (!string.IsNullOrEmpty(picked))
+                {
+                    _devCfg.OneDriveInboxDir = picked;
+                    _devCfg.Save();
+                    RefreshSendChannelHint();
+                    RefreshDevicesAsync();
+                }
+                return;
+            }
+            int tab = (ch == "s3") ? 3 : 5;
+            using (var sf = new SettingsForm(_appCfg, tab)) sf.ShowDialog(this);
+            _appCfg = AppConfig.LoadUnified();
+            PopulateSendChannelCombo(ch);
+            RefreshSendChannelHint();
+            RefreshDevicesAsync();
+        }
+
+        void AppendSendLog(string line)
+        {
+            string entry = "[" + DateTime.Now.ToString("HH:mm:ss") + "] " + line;
+            SafeUi(() =>
+            {
+                if (_txtSendLog.TextLength > 0) _txtSendLog.AppendText("\r\n");
+                _txtSendLog.AppendText(entry);
+            });
+        }
+
+        void OnSendUploadClick(object sender, EventArgs e)
+        {
+            string src = (_txtSendSrc.Text ?? "").Trim().Trim('"');
+            if (string.IsNullOrEmpty(src) || !File.Exists(src))
+            {
+                ModernDialog.Show(this, "提示", "请先选择或拖入要发送的文件。", ModernDialogType.Warning);
+                return;
+            }
+
+            string ch = SelectedSendChannelKey();
+            if (ch == "gdrive" || ch == "onedrive")
+            {
+                var p = CloudAccountStore.GetProfile(ch);
+                if (p == null || !p.IsBound)
+                {
+                    ModernDialog.Show(this, "请先登录云端账号", "当前未绑定 " + CloudAuthClient.GetProviderLabel(ch) + " 账号，请点击「🔑 去登录绑定」完成登录后再发送。", ModernDialogType.Warning);
+                    return;
+                }
+            }
+
+            string devName = (_txtDeviceName.Text ?? "").Trim();
+            if (!string.IsNullOrEmpty(devName)) _devCfg.DeviceName = devName;
+
+            int[] dayVals = { 1, 3, 7, 30 };
+            int days = dayVals[Math.Max(0, Math.Min(3, _cboSendDays.SelectedIndex))];
+            int modeIdx = _cboSendMode.SelectedIndex; // 0=auto, 1=count, 2=size
+            int val = (int)_numSendVal.Value;
+            bool mergeTail = _chkSendMergeTail.Checked;
+
+            string targetId = "ALL";
+            string targetName = "全部已登录设备";
+            if (_cboTargetDevice.SelectedIndex > 0 && _cboTargetDevice.SelectedIndex - 1 < _knownDevices.Count)
+            {
+                var td = _knownDevices[_cboTargetDevice.SelectedIndex - 1];
+                targetId = td.DeviceId;
+                targetName = td.DeviceName ?? td.DeviceId;
+            }
+
+            _devCfg.DefaultChannel = ch;
+            _devCfg.SendSplitMode = modeIdx == 1 ? "count" : (modeIdx == 2 ? "size" : "auto");
+            if (modeIdx == 0) _devCfg.SmallFileNoSplitMb = val;
+            else if (modeIdx == 1) _devCfg.SplitParts = val;
+            else _devCfg.MaxChunkMb = val;
+            _devCfg.MergeSmallTail = mergeTail;
+            _devCfg.Save();
+
+            CancelRunning();
+            _cts = new CancellationTokenSource();
+            var ct = _cts.Token;
+            var hubCfg = ProxyHubConfig.Load();
+            var appCfg = _appCfg;
+            var devCfg = _devCfg;
+
+            _btnSendStart.Enabled = false;
+            _btnSendCancel.Enabled = true;
+            _btnCopyManifest.Enabled = false;
+            _lastPublishedManifestJson = null;
+            _barSend.Value = 0;
+            _txtSendLog.Text = "";
+
+            AppendSendLog(string.Format("开始直传：{0}（{1}）→ {2} [{3}]",
+                Path.GetFileName(src), FormatUtil.FormatBytes(new FileInfo(src).Length), targetName, CloudDeviceInboxEngine.GetChannelDisplayName(ch)));
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string stageDir = Path.Combine(Path.GetTempPath(), "ctb_send_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                bool usedStage = false;
+                try
+                {
+                    long fileSize = new FileInfo(src).Length;
+                    long smallNoSplitBytes = (long)Math.Max(1, devCfg.SmallFileNoSplitMb) * 1024L * 1024L;
+                    bool singleMode = (modeIdx == 0 && fileSize <= smallNoSplitBytes);
+
+                    TransferManifestDto mf;
+                    if (singleMode)
+                    {
+                        AppendSendLog(string.Format("第 1/3 步：文件 ≤ {0} MB，原文件直接直传（不切片、免本地复制），正在计算 SHA-256...", devCfg.SmallFileNoSplitMb));
+                        mf = ChunkStreamEngine.BuildSingleFileManifest(src, ct, (d, tot, msg) =>
+                        {
+                            SafeUi(() =>
+                            {
+                                _barSend.Value = tot > 0 ? (int)Math.Min(20, d * 20 / tot) : 20;
+                                _lblSendStatus.Text = msg;
+                            });
+                        });
+                    }
+                    else
+                    {
+                        usedStage = true;
+                        bool useCount = (modeIdx == 0 || modeIdx == 1);
+                        int partCount = modeIdx == 0 ? ComputeAutoPartCount(fileSize) : val;
+                        long maxChunkBytes = (long)val * 1024L * 1024L;
+                        AppendSendLog(modeIdx == 0
+                            ? string.Format("第 1/3 步：大文件自动分包（共 {0} 份），正在零压缩切片并计算 SHA-256...", partCount)
+                            : "第 1/3 步：正在零压缩流式切片并计算分卷 SHA-256...");
+                        mf = ChunkStreamEngine.SplitFile(src, stageDir, useCount, partCount, maxChunkBytes, mergeTail, ct, (d, tot, msg) =>
+                        {
+                            SafeUi(() =>
+                            {
+                                _barSend.Value = tot > 0 ? (int)Math.Min(25, d * 25 / tot) : 25;
+                                _lblSendStatus.Text = msg;
+                            });
+                        });
+                    }
+
+                    mf.Channel = ch;
+                    mf.ChunkMode = singleMode ? "single" : (modeIdx == 2 ? "size" : "count");
+                    mf.SenderDeviceId = devCfg.DeviceId;
+                    mf.SenderDeviceName = devCfg.DeviceName;
+                    mf.TargetDeviceId = targetId;
+                    mf.TargetDeviceName = targetName;
+
+                    AppendSendLog(singleMode
+                        ? string.Format("第 2/3 步：正在直传原文件至 {0}...", CloudDeviceInboxEngine.GetChannelDisplayName(ch))
+                        : string.Format("第 2/3 步：开始上传共 {0} 个分卷至 {1}...", mf.Chunks.Count, CloudDeviceInboxEngine.GetChannelDisplayName(ch)));
+
+                    long totalBytes = Math.Max(1, mf.TotalBytes);
+                    long uploadedDone = 0;
+                    for (int i = 0; i < mf.Chunks.Count; i++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var c = mf.Chunks[i];
+                        string lp = singleMode ? src : Path.Combine(stageDir, c.PartName);
+                        string url, fid, s3k, folderId;
+                        int idx = i;
+                        CloudChunkTransferEngine.UploadPartStreamingEx(ch, appCfg, hubCfg, devCfg, lp, mf.TransferId, days, ct, (sent, ptot) =>
+                        {
+                            long overall = uploadedDone + sent;
+                            int pct = 25 + (int)Math.Min(68, overall * 68 / totalBytes);
+                            SafeUi(() =>
+                            {
+                                _barSend.Value = pct;
+                                _lblSendStatus.Text = singleMode
+                                    ? string.Format("正在直传：{0} ({1}/{2})", c.PartName, FormatUtil.FormatBytes(sent), FormatUtil.FormatBytes(ptot))
+                                    : string.Format("正在上传第 {0}/{1} 卷：{2} ({3}/{4})", idx + 1, mf.Chunks.Count, c.PartName, FormatUtil.FormatBytes(sent), FormatUtil.FormatBytes(ptot));
+                            });
+                        }, out url, out fid, out s3k, out folderId);
+
+                        c.DownloadUrl = url;
+                        c.FileId = fid;
+                        c.S3Key = s3k;
+                        if (!string.IsNullOrEmpty(folderId)) mf.CloudFolderId = folderId;
+                        uploadedDone += c.Size;
+                        AppendSendLog(singleMode
+                            ? string.Format("  ✔ 原文件已上传完毕（{0}）", FormatUtil.FormatBytes(c.Size))
+                            : string.Format("  ✔ 分卷 {0}/{1} 已上传（{2}）", i + 1, mf.Chunks.Count, FormatUtil.FormatBytes(c.Size)));
+                    }
+
+                    AppendSendLog("第 3/3 步：正在发布云端收件箱清单（通知对端设备自动拉取）...");
+                    SafeUi(() => { _barSend.Value = 95; _lblSendStatus.Text = "正在发布云端收件箱清单..."; });
+                    CloudDeviceInboxEngine.PublishManifest(ch, appCfg, hubCfg, devCfg, mf);
+                    try { CloudDeviceInboxEngine.HeartbeatDevice(ch, appCfg, hubCfg, devCfg); } catch { }
+
+                    string mfJson = ChunkStreamEngine.SerializeManifest(mf);
+                    if (usedStage) { try { Directory.Delete(stageDir, true); } catch { } }
+
+                    AppendSendLog("🎉 发送完成！对端工具箱（" + targetName + "）将在约 15 秒内自动静默下载并合并到收件箱，无需任何人工操作！");
+
+                    SafeUi(() =>
+                    {
+                        _btnSendStart.Enabled = true;
+                        _btnSendCancel.Enabled = false;
+                        _barSend.Value = 100;
+                        _lastPublishedManifestJson = mfJson;
+                        _btnCopyManifest.Enabled = true;
+                        _lblSendStatus.Text = "✔ 已发送到云端收件箱！对端登录同账号后会自动静默接收并合并。";
+                        ModernDialog.Show(this, "发送成功",
+                            string.Format("✔ 「{0}」已发送到 {1} 云端收件箱！\n\n目标设备：{2}\n对端后台守护进程会自动静默多线程下载、校验 SHA-256 并合并落盘，无需粘贴任何链接或 JSON。",
+                                mf.FileName, CloudDeviceInboxEngine.GetChannelDisplayName(ch), targetName),
+                            ModernDialogType.Success);
+                    });
+                }
+                catch (Exception ex)
+                {
+                    try { Directory.Delete(stageDir, true); } catch { }
+                    AppendSendLog("❌ 发送失败：" + ex.Message);
+                    SafeUi(() =>
+                    {
+                        _btnSendStart.Enabled = true;
+                        _btnSendCancel.Enabled = false;
+                        _lblSendStatus.Text = "❌ 发送失败：" + ex.Message;
+                        ModernDialog.Show(this, "设备直传失败", ex.Message, ModernDialogType.Error);
+                    });
+                }
+            });
+        }
+
+        // =====================================================================
+        // Tab 1: 📥 云端收件箱（自动静默接收 & 手动管理）
+        // =====================================================================
+        void BuildInboxTab(TabPage page)
+        {
+            var card = new Panel { Size = new Size(752, 556), Dock = DockStyle.Fill, BackColor = UiTheme.CardBg, Padding = new Padding(14) };
+            page.Controls.Add(card);
+            card.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, card.ClientRectangle, UiTheme.CardBorder, 6);
+
+            var lblH = new Label
+            {
+                Location = new Point(16, 12), Size = new Size(720, 24),
+                Font = UiTheme.FontBold(10.4F), ForeColor = UiTheme.Primary,
+                Text = "📥 云端设备收件箱（后台守护每 15 秒自动静默巡检 Google Drive / OneDrive / WebDAV / S3）"
+            };
+
+            // 自动接收配置卡
+            var optBox = new Panel { Location = new Point(16, 42), Size = new Size(720, 96), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Color.FromArgb(248, 250, 252) };
+            optBox.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, optBox.ClientRectangle, UiTheme.CardBorder, 5);
+
+            _chkAutoReceive = new CheckBox
+            {
+                Location = new Point(12, 10), Size = new Size(340, 22), Checked = _devCfg.IsAutoReceiveEnabled,
+                Font = UiTheme.FontBold(8.8F), ForeColor = UiTheme.Primary,
+                Text = "后台完全静默自动下载并合并到收件箱（推荐）"
+            };
+            _chkDelCloudAfter = new CheckBox
+            {
+                Location = new Point(362, 10), Size = new Size(216, 22), Checked = _devCfg.IsDeleteCloudAfterReceive,
+                Text = "收完自动清理云端副本（省空间）"
+            };
+            _chkDelPartsAfter = new CheckBox
+            {
+                Location = new Point(584, 10), Size = new Size(128, 22), Checked = _devCfg.DeletePartsAfterMerge,
+                Text = "删本地临时分卷"
+            };
+
+            _chkPreferIdm = new CheckBox
+            {
+                Location = new Point(12, 38), Size = new Size(260, 22), Checked = _devCfg.IsPreferIdmAutoReceive,
+                Text = "OneDrive / S3 优先静默推入 IDM 队列"
+            };
+            var lTh = new Label { Location = new Point(282, 40), Size = new Size(96, 20), Text = "内置下载线程:", ForeColor = UiTheme.TextSub };
+            _cboRecvThreads = new ComboBox { Location = new Point(380, 37), Size = new Size(78, 24), DropDownStyle = ComboBoxStyle.DropDownList };
+            _cboRecvThreads.Items.AddRange(new object[] { "4 线程", "8 线程", "12 线程", "16 线程" });
+            _cboRecvThreads.SelectedIndex = _devCfg.RangeThreads >= 16 ? 3 : (_devCfg.RangeThreads >= 12 ? 2 : (_devCfg.RangeThreads >= 8 ? 1 : 0));
+
+            var lDir = new Label { Location = new Point(12, 68), Size = new Size(76, 20), Text = "收件箱目录:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _txtRecvDir = new TextBox { Location = new Point(90, 65), Size = new Size(462, 24), Text = _devCfg.InboxDir, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            var bPickDir = UiTheme.CreateButton("浏览...", 560, 64, 68, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            bPickDir.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            bPickDir.Click += (s, e) => { string d = FolderPicker.PickFolder("选择收件箱目录"); if (!string.IsNullOrEmpty(d)) { _txtRecvDir.Text = d; SaveInboxPrefs(); } };
+            var bOpenDir = UiTheme.CreateButton("📂 打开", 634, 64, 74, 26, UiTheme.SuccessSoft, UiTheme.Success, true);
+            bOpenDir.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            bOpenDir.Click += (s, e) => OpenInboxFolder();
+
+            _chkAutoReceive.CheckedChanged += (s, e) => SaveInboxPrefs();
+            _chkDelCloudAfter.CheckedChanged += (s, e) => SaveInboxPrefs();
+            _chkDelPartsAfter.CheckedChanged += (s, e) => SaveInboxPrefs();
+            _chkPreferIdm.CheckedChanged += (s, e) => SaveInboxPrefs();
+            _cboRecvThreads.SelectedIndexChanged += (s, e) => SaveInboxPrefs();
+
+            optBox.Controls.AddRange(new Control[]
+            {
+                _chkAutoReceive, _chkDelCloudAfter, _chkDelPartsAfter,
+                _chkPreferIdm, lTh, _cboRecvThreads,
+                lDir, _txtRecvDir, bPickDir, bOpenDir
+            });
+
+            // 状态栏 + 立即刷新 + 外部清单导入
+            _lblInboxPollState = new Label
+            {
+                Location = new Point(16, 146), Size = new Size(444, 26), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Font = UiTheme.FontRegular(8.5F), ForeColor = UiTheme.Teal, TextAlign = ContentAlignment.MiddleLeft,
+                Text = "正在读取云端收件箱..."
+            };
+            _btnRefreshInbox = UiTheme.CreateButton("🔄 立即巡检云端", 468, 144, 130, 28, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            _btnRefreshInbox.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnRefreshInbox.Click += (s, e) => RefreshCloudInboxAsync();
+
+            _btnImportExternal = UiTheme.CreateButton("📋 导入外部清单...", 604, 144, 132, 28, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnImportExternal.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnImportExternal.Click += OnImportExternalManifestClick;
+
+            _lvInbox = new DoubleBufferedListView
+            {
+                Location = new Point(16, 180), Size = new Size(720, 240),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                View = View.Details, FullRowSelect = true, GridLines = true, BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle
+            };
+            _lvInbox.Columns.Add("状态", 118, HorizontalAlignment.Center);
+            _lvInbox.Columns.Add("文件名", 232, HorizontalAlignment.Left);
+            _lvInbox.Columns.Add("大小", 84, HorizontalAlignment.Right);
+            _lvInbox.Columns.Add("来源 / 通道", 148, HorizontalAlignment.Left);
+            _lvInbox.Columns.Add("说明 / 时间", 128, HorizontalAlignment.Left);
+            _lvInbox.DoubleClick += (s, e) =>
+            {
+                if (_lvInbox.SelectedItems.Count == 0) return;
+                var rec = _lvInbox.SelectedItems[0].Tag as DeviceInboxLiveRecord;
+                if (rec != null && !string.IsNullOrEmpty(rec.OutputPath) && File.Exists(rec.OutputPath))
+                {
+                    try { Process.Start("explorer.exe", "/select,\"" + rec.OutputPath + "\""); } catch { }
+                    return;
+                }
+                OnDownloadSelectedClick(s, e);
+            };
+
+            _barRecv = new SmoothProgressBar { Location = new Point(16, 432), Size = new Size(720, 16), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+            _lblRecvStatus = new Label
+            {
+                Location = new Point(16, 454), Size = new Size(720, 22), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                ForeColor = UiTheme.TextSub, AutoEllipsis = true,
+                Text = string.Format("默认收件箱：{0} ｜ 开启后台静默自动下载后，托盘守护每 15 秒自动巡检全部已配置通道并合并落盘。", _devCfg.InboxDir)
+            };
+
+            _btnDownloadSelected = UiTheme.CreateButton("⬇ 立即下载并合并选中项", 16, 488, 198, 38, UiTheme.Success, Color.White, true);
+            _btnDownloadSelected.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _btnDownloadSelected.Click += OnDownloadSelectedClick;
+
+            _btnDeleteCloudSelected = UiTheme.CreateButton("🗑 删除云端副本", 222, 488, 136, 38, UiTheme.DangerSoft, UiTheme.Danger, false);
+            _btnDeleteCloudSelected.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _btnDeleteCloudSelected.Click += OnDeleteCloudSelectedClick;
+
+            _btnRecvCancel = UiTheme.CreateButton("停止", 366, 488, 72, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnRecvCancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _btnRecvCancel.Enabled = false;
+            _btnRecvCancel.Click += (s, e) => CancelRunning();
+
+            var btnOpenInboxBottom = UiTheme.CreateButton("📂 打开收件箱文件夹", 562, 488, 174, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnOpenInboxBottom.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            btnOpenInboxBottom.Click += (s, e) => OpenInboxFolder();
+
+            card.Controls.AddRange(new Control[]
+            {
+                lblH, optBox, _lblInboxPollState, _btnRefreshInbox, _btnImportExternal,
+                _lvInbox, _barRecv, _lblRecvStatus,
+                _btnDownloadSelected, _btnDeleteCloudSelected, _btnRecvCancel, btnOpenInboxBottom
+            });
+        }
+
+        void OpenInboxFolder()
+        {
+            string d = (_txtRecvDir.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(d)) d = _devCfg.InboxDir;
+            try
+            {
+                Directory.CreateDirectory(d);
+                Process.Start("explorer.exe", "\"" + d + "\"");
+            }
+            catch { }
+        }
+
+        void SaveInboxPrefs()
+        {
+            int[] thMap = { 4, 8, 12, 16 };
+            _devCfg.AutoReceiveCloud = _chkAutoReceive.Checked;
+            _devCfg.DeleteCloudAfterReceive = _chkDelCloudAfter.Checked;
+            _devCfg.DeletePartsAfterMerge = _chkDelPartsAfter.Checked;
+            _devCfg.PreferIdmAutoReceive = _chkPreferIdm.Checked;
+            _devCfg.RangeThreads = thMap[Math.Max(0, Math.Min(3, _cboRecvThreads.SelectedIndex))];
+            string d = (_txtRecvDir.Text ?? "").Trim();
+            if (!string.IsNullOrEmpty(d)) _devCfg.InboxDir = d;
+            _devCfg.Save();
+        }
+
+        void RefreshCloudInboxAsync()
+        {
+            _btnRefreshInbox.Enabled = false;
+            _lblInboxPollState.Text = "正在巡检所有已登录云端收件箱...";
+            var appCfg = AppConfig.LoadUnified();
+            var hubCfg = ProxyHubConfig.Load();
+            var devCfg = DeviceTransferConfig.Load();
+            _devCfg = devCfg;
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var all = new List<CloudInboxItem>();
+                var ready = CloudDeviceInboxEngine.ListReadyCloudChannels(appCfg);
+                var errs = new List<string>();
+                foreach (string ch in ready)
+                {
+                    try
+                    {
+                        all.AddRange(CloudDeviceInboxEngine.ListPendingManifests(ch, appCfg, hubCfg, devCfg));
+                    }
+                    catch (Exception ex) { errs.Add(CloudDeviceInboxEngine.GetChannelDisplayName(ch) + ": " + ex.Message); }
+                }
+
+                SafeUi(() =>
+                {
+                    _btnRefreshInbox.Enabled = true;
+                    _cloudItems = all;
+                    if (ready.Count == 0)
+                        _lblInboxPollState.Text = "⚠ 尚未配置 Google Drive / OneDrive / WebDAV / S3，请先到「🔑 账号与同步」配置。";
+                    else if (errs.Count > 0)
+                        _lblInboxPollState.Text = "⚠ 部分通道巡检异常：" + string.Join("；", errs.ToArray());
+                    else
+                        _lblInboxPollState.Text = string.Format("✔ 已巡检 {0}（云端共 {1} 条任务）",
+                            string.Join(" / ", ready.ConvertAll(CloudDeviceInboxEngine.GetChannelDisplayName).ToArray()), all.Count);
+                    RenderInboxList();
+                });
+            });
+        }
+
+        void RefreshLocalLiveStatusView()
+        {
+            var st = DeviceInboxStatusFile.Load();
+            if (!string.IsNullOrEmpty(st.LastPollNote) && _btnRefreshInbox.Enabled)
+            {
+                string ts = FormatFriendlySeen(st.LastPollUtc);
+                _lblInboxPollState.Text = string.Format("● 守护运行中 · {0}（{1}）", st.LastPollNote, ts);
+            }
+            RenderInboxList();
+        }
+
+        void RenderInboxList()
+        {
+            var live = DeviceInboxStatusFile.Load();
+            var liveMap = new Dictionary<string, DeviceInboxLiveRecord>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in live.Records)
+                if (r != null && !string.IsNullOrEmpty(r.TransferId)) liveMap[r.TransferId] = r;
+
+            var shownIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            _lvInbox.BeginUpdate();
+            _lvInbox.Items.Clear();
+
+            // 1. 先展示云端当前挂起的任务
+            foreach (var item in _cloudItems)
+            {
+                if (item == null || item.Manifest == null) continue;
+                var mf = item.Manifest;
+                shownIds.Add(mf.TransferId ?? "");
+
+                DeviceInboxLiveRecord lr;
+                liveMap.TryGetValue(mf.TransferId ?? "", out lr);
+
+                string stText;
+                if (item.IsMine) stText = "📤 本机发出";
+                else if (lr != null && lr.Status == "downloading") stText = "⬇ 下载中 " + lr.Percent + "%";
+                else if (lr != null && lr.Status == "merging") stText = "🔀 校验合并中";
+                else if (lr != null && lr.Status == "done") stText = "✔ 已落盘";
+                else if (item.AlreadyReceived) stText = "✔ 已接收";
+                else if (!item.IsForMe) stText = "⏭ 发给其他机";
+                else stText = "⏳ 待自动接收";
+
+                string fromStr = (mf.SenderDeviceName ?? "远端") + " · " + CloudDeviceInboxEngine.GetChannelDisplayName(item.Channel);
+                string note = lr != null && !string.IsNullOrEmpty(lr.Message) ? lr.Message : FormatFriendlySeen(mf.CreatedUtc);
+
+                var li = new ListViewItem(stText) { Tag = item };
+                li.SubItems.Add(mf.FileName ?? "");
+                li.SubItems.Add(FormatUtil.FormatBytes(mf.TotalBytes));
+                li.SubItems.Add(fromStr);
+                li.SubItems.Add(note);
+                _lvInbox.Items.Add(li);
+            }
+
+            // 2. 再展示后台已接收完成 / 正在进行的本地历史记录（云端已被自动清理的也会显示在这里！）
+            foreach (var r in live.Records)
+            {
+                if (r == null || string.IsNullOrEmpty(r.TransferId) || shownIds.Contains(r.TransferId)) continue;
+                string stText = r.Status == "done" ? "✅ 已接收落盘"
+                    : (r.Status == "downloading" ? ("⬇ 下载中 " + r.Percent + "%")
+                    : (r.Status == "merging" ? "🔀 合并校验中"
+                    : (r.Status == "idm_queued" ? "🚀 IDM队列中" : "❌ 失败")));
+
+                var li = new ListViewItem(stText) { Tag = r };
+                li.SubItems.Add(r.FileName ?? "");
+                li.SubItems.Add(FormatUtil.FormatBytes(r.TotalBytes));
+                li.SubItems.Add((r.SenderName ?? "远端") + " · " + CloudDeviceInboxEngine.GetChannelDisplayName(r.Channel));
+                li.SubItems.Add(!string.IsNullOrEmpty(r.Message) ? r.Message : FormatFriendlySeen(r.UpdatedUtc));
+                _lvInbox.Items.Add(li);
+            }
+
+            _lvInbox.EndUpdate();
+        }
+
+        void OnDownloadSelectedClick(object sender, EventArgs e)
+        {
+            if (_lvInbox.SelectedItems.Count == 0)
+            {
+                ModernDialog.Show(this, "提示", "请先在列表中选中一条云端任务。", ModernDialogType.Warning);
+                return;
+            }
+            var item = _lvInbox.SelectedItems[0].Tag as CloudInboxItem;
+            if (item == null)
+            {
+                var rec = _lvInbox.SelectedItems[0].Tag as DeviceInboxLiveRecord;
+                if (rec != null && !string.IsNullOrEmpty(rec.OutputPath) && File.Exists(rec.OutputPath))
+                {
+                    try { Process.Start("explorer.exe", "/select,\"" + rec.OutputPath + "\""); } catch { }
+                    return;
+                }
+                ModernDialog.Show(this, "提示", "该条目是已清理云端副本的历史记录，无法重复下载。", ModernDialogType.Info);
+                return;
+            }
+
+            StartManualReceiveItem(item);
+        }
+
+        void StartManualReceiveItem(CloudInboxItem item)
+        {
+            SaveInboxPrefs();
+            CancelRunning();
+            _cts = new CancellationTokenSource();
+            var ct = _cts.Token;
+            var appCfg = AppConfig.LoadUnified();
+            var hubCfg = ProxyHubConfig.Load();
+            var devCfg = DeviceTransferConfig.Load();
+
+            _btnDownloadSelected.Enabled = false;
+            _btnRecvCancel.Enabled = true;
+            _barRecv.Value = 0;
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    string outFile = CloudDeviceInboxEngine.DownloadAndMergeItem(item, appCfg, hubCfg, devCfg, ct, (pct, msg) =>
+                    {
+                        SafeUi(() => { _barRecv.Value = pct; _lblRecvStatus.Text = msg; });
+                    });
+                    SafeUi(() =>
+                    {
+                        _btnDownloadSelected.Enabled = true;
+                        _btnRecvCancel.Enabled = false;
+                        _barRecv.Value = 100;
+                        RefreshCloudInboxAsync();
+                        if (!string.IsNullOrEmpty(outFile))
+                            ModernDialog.Show(this, "接收并合并成功", "✔ 文件已校验 SHA-256 并安全落盘：\n" + outFile, ModernDialogType.Success);
+                        else
+                            ModernDialog.Show(this, "已推入 IDM 队列", "已将分卷推送至 IDM 多线程队列，下载完毕后守护会自动合并。", ModernDialogType.Success);
+                    });
+                }
+                catch (Exception ex)
+                {
+                    SafeUi(() =>
+                    {
+                        _btnDownloadSelected.Enabled = true;
+                        _btnRecvCancel.Enabled = false;
+                        _lblRecvStatus.Text = "❌ 接收失败：" + ex.Message;
+                        ModernDialog.Show(this, "接收下载失败", ex.Message, ModernDialogType.Error);
+                    });
+                }
+            });
+        }
+
+        void OnDeleteCloudSelectedClick(object sender, EventArgs e)
+        {
+            if (_lvInbox.SelectedItems.Count == 0) return;
+            var item = _lvInbox.SelectedItems[0].Tag as CloudInboxItem;
+            if (item == null || item.Manifest == null) return;
+            if (MessageBox.Show("确定删除云端任务「" + item.Manifest.FileName + "」及其所有云端分卷吗？", "删除云端副本",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+            var appCfg = AppConfig.LoadUnified();
+            var hubCfg = ProxyHubConfig.Load();
+            var devCfg = _devCfg;
+            _lblRecvStatus.Text = "正在清理云端副本...";
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    CloudDeviceInboxEngine.DeleteCloudTransfer(item.Channel, appCfg, hubCfg, devCfg, item);
+                    SafeUi(() => { _lblRecvStatus.Text = "✔ 已清理云端副本。"; RefreshCloudInboxAsync(); });
+                }
+                catch (Exception ex)
+                {
+                    SafeUi(() => ModernDialog.Show(this, "删除失败", ex.Message, ModernDialogType.Error));
+                }
+            });
+        }
+
+        void OnImportExternalManifestClick(object sender, EventArgs e)
+        {
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("📂 从本地 .tbmanifest.json 文件导入...", null, (s2, e2) =>
+            {
+                using (var ofd = new OpenFileDialog { Title = "选择外部 .tbmanifest.json 清单", Filter = "传输清单 (*.tbmanifest.json)|*.tbmanifest.json|JSON (*.json)|*.json" })
+                    if (ofd.ShowDialog(this) == DialogResult.OK) ImportAndReceiveExternalManifestFile(ofd.FileName);
+            });
+            menu.Items.Add("📋 从剪贴板导入分享清单 JSON", null, (s2, e2) =>
+            {
+                try
+                {
+                    string clip = Clipboard.GetText();
+                    var mf = ChunkStreamEngine.ParseManifestJson(clip);
+                    ConfirmAndReceiveExternalManifest(mf);
+                }
+                catch (Exception ex) { ModernDialog.Show(this, "清单解析失败", ex.Message, ModernDialogType.Warning); }
+            });
+            menu.Show(_btnImportExternal, new Point(0, _btnImportExternal.Height));
+        }
+
+        void ImportAndReceiveExternalManifestFile(string path)
+        {
+            try { ConfirmAndReceiveExternalManifest(ChunkStreamEngine.LoadManifest(path)); }
+            catch (Exception ex) { ModernDialog.Show(this, "读取清单失败", ex.Message, ModernDialogType.Error); }
+        }
+
+        void ConfirmAndReceiveExternalManifest(TransferManifestDto mf)
+        {
+            if (MessageBox.Show(string.Format("检测到外部分享清单：\n\n文件：{0}\n大小：{1}（共 {2} 卷）\n通道：{3}\n\n是否立即下载并校验合并到收件箱？",
+                mf.FileName, FormatUtil.FormatBytes(mf.TotalBytes), mf.Chunks.Count, CloudDeviceInboxEngine.GetChannelDisplayName(mf.Channel)),
+                "接收外部分享清单", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+            var item = new CloudInboxItem
+            {
+                Channel = mf.Channel ?? "s3",
+                RemoteManifestId = mf.CloudManifestId,
+                RemoteFolderId = mf.CloudFolderId,
+                Manifest = mf,
+                IsMine = false,
+                IsForMe = true,
+                AlreadyReceived = false
+            };
+            StartManualReceiveItem(item);
+        }
+
+        // =====================================================================
+        // Tab 2: 🔪 独立本地零压缩极速切片 / 合并（Telegram 大包专用）
+        // =====================================================================
+        void BuildSplitTab(TabPage page)
+        {
+            var card = new Panel { Size = new Size(752, 556), Dock = DockStyle.Fill, BackColor = UiTheme.CardBg, Padding = new Padding(14) };
+            page.Controls.Add(card);
+            card.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, card.ClientRectangle, UiTheme.CardBorder, 6);
+
+            var lblH = new Label
+            {
+                Location = new Point(16, 14), Size = new Size(720, 24),
                 Font = UiTheme.FontBold(10.2F), ForeColor = UiTheme.Primary,
-                Text = "🔪 零压缩二进制流切片器（6GB 秒级切 10 份 · 兼作 Telegram 2GB/600MB 上传分包工具）"
+                Text = "🔪 本地离线极速切片 / 合并（纯本地不自动上传 · 6GB 秒级切 10 份 · 兼作 Telegram 2GB/600MB 分包工具）"
             };
 
             var l1 = new Label { Location = new Point(16, 52), Size = new Size(88, 22), Text = "源文件:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _txtSplitSrc = new TextBox { Location = new Point(108, 50), Size = new Size(504, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            _txtSplitSrc = new TextBox { Location = new Point(108, 50), Size = new Size(538, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             _txtSplitSrc.TextChanged += (s, e) => UpdateSplitPreview();
-            var bPickSrc = UiTheme.CreateButton("选择文件...", 618, 49, 80, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            var bPickSrc = UiTheme.CreateButton("选择文件...", 654, 49, 82, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             bPickSrc.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             bPickSrc.Click += (s, e) =>
             {
@@ -161,25 +1289,25 @@ namespace ContextToolbox
             };
 
             var l2 = new Label { Location = new Point(16, 86), Size = new Size(88, 22), Text = "输出目录:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _txtSplitOut = new TextBox { Location = new Point(108, 84), Size = new Size(504, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            var bPickOut = UiTheme.CreateButton("浏览...", 618, 83, 80, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _txtSplitOut = new TextBox { Location = new Point(108, 84), Size = new Size(538, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            var bPickOut = UiTheme.CreateButton("浏览...", 654, 83, 82, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             bPickOut.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             bPickOut.Click += (s, e) => { string d = FolderPicker.PickFolder("选择分卷输出文件夹"); if (!string.IsNullOrEmpty(d)) _txtSplitOut.Text = d; };
 
-            var modeBox = new Panel { Location = new Point(16, 122), Size = new Size(682, 114), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Color.FromArgb(248, 250, 252) };
+            var modeBox = new Panel { Location = new Point(16, 122), Size = new Size(720, 114), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Color.FromArgb(248, 250, 252) };
             modeBox.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, modeBox.ClientRectangle, UiTheme.CardBorder, 5);
 
             _radByCount = new RadioButton { Location = new Point(14, 14), Size = new Size(190, 24), Checked = _devCfg.SplitMode != "size", Text = "模式 A · 严格均分总份数：" };
             _numParts = new NumericUpDown { Location = new Point(210, 14), Size = new Size(74, 24), Minimum = 2, Maximum = 200, Value = _devCfg.SplitParts };
-            var lblPartsU = new Label { Location = new Point(290, 16), Size = new Size(260, 22), Text = "份（例如 6GB ÷ 10 → 10 个约 615MB 分包）", ForeColor = UiTheme.TextSub };
+            var lblPartsU = new Label { Location = new Point(290, 16), Size = new Size(340, 22), Text = "份（例如 6GB ÷ 10 → 10 个约 615MB 分包）", ForeColor = UiTheme.TextSub };
 
             _radBySize = new RadioButton { Location = new Point(14, 48), Size = new Size(190, 24), Checked = _devCfg.SplitMode == "size", Text = "模式 B · 按单包上限大小：" };
             _numChunkMb = new NumericUpDown { Location = new Point(210, 48), Size = new Size(74, 24), Minimum = 1, Maximum = 4096, Value = _devCfg.MaxChunkMb };
-            var lblMbU = new Label { Location = new Point(290, 50), Size = new Size(200, 22), Text = "MB / 包（适配 600MB / 1900MB 限制）", ForeColor = UiTheme.TextSub };
+            var lblMbU = new Label { Location = new Point(290, 50), Size = new Size(280, 22), Text = "MB / 包（适配 600MB / 1900MB 限制）", ForeColor = UiTheme.TextSub };
 
             _chkMergeTail = new CheckBox
             {
-                Location = new Point(32, 80), Size = new Size(600, 24), Checked = _devCfg.MergeSmallTail,
+                Location = new Point(32, 80), Size = new Size(640, 24), Checked = _devCfg.MergeSmallTail,
                 Text = "若最后一份余数不足单包 35%，自动并入前一包（防止 6GB 按 600MB 切出多余碎尾包）"
             };
 
@@ -193,27 +1321,26 @@ namespace ContextToolbox
 
             _lblSplitPreview = new Label
             {
-                Location = new Point(16, 248), Size = new Size(682, 42), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Location = new Point(16, 248), Size = new Size(720, 46), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 Font = UiTheme.FontRegular(8.8F), ForeColor = UiTheme.Teal, BackColor = UiTheme.SuccessSoft,
                 Padding = new Padding(10, 6, 10, 6), Text = "请选择或拖入任意大文件，实时预估分卷数量与每卷大小..."
             };
 
-            _barSplit = new SmoothProgressBar { Location = new Point(16, 306), Size = new Size(682, 16), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            _lblSplitStatus = new Label { Location = new Point(16, 330), Size = new Size(682, 22), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, ForeColor = UiTheme.TextSub, Text = "就绪（不压缩，直接按磁盘顺序流复制并生成 .tbmanifest.json 校验清单）" };
+            _barSplit = new SmoothProgressBar { Location = new Point(16, 310), Size = new Size(720, 16), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            _lblSplitStatus = new Label { Location = new Point(16, 334), Size = new Size(720, 22), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, ForeColor = UiTheme.TextSub, Text = "就绪 — 纯本地离线切片（不走网络上传）；如需自动传到另一台电脑，请切换第 1 页「📤 发送到我的设备」。" };
 
-            _btnStartSplit = UiTheme.CreateButton("🔪 开始极速切片", 16, 366, 164, 36, UiTheme.Primary, Color.White, true);
+            _btnStartSplit = UiTheme.CreateButton("🔪 开始极速切片", 16, 374, 164, 36, UiTheme.Primary, Color.White, true);
             _btnStartSplit.Click += OnStartLocalSplitClick;
 
-            _btnCancelSplit = UiTheme.CreateButton("停止", 190, 366, 76, 36, UiTheme.DangerSoft, UiTheme.Danger, false);
+            _btnCancelSplit = UiTheme.CreateButton("停止", 190, 374, 76, 36, UiTheme.DangerSoft, UiTheme.Danger, false);
             _btnCancelSplit.Enabled = false;
             _btnCancelSplit.Click += (s, e) => CancelRunning();
 
-            _btnLocalMerge = UiTheme.CreateButton("🔀 从 .tbmanifest.json 合并校验还原...", 430, 366, 268, 36, UiTheme.SuccessSoft, UiTheme.Success, true);
+            _btnLocalMerge = UiTheme.CreateButton("🔀 从本地 .tbmanifest.json 合并还原...", 468, 374, 268, 36, UiTheme.SuccessSoft, UiTheme.Success, true);
             _btnLocalMerge.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnLocalMerge.Click += OnManualMergeManifestClick;
 
             card.Controls.AddRange(new Control[] { lblH, l1, _txtSplitSrc, bPickSrc, l2, _txtSplitOut, bPickOut, modeBox, _lblSplitPreview, _barSplit, _lblSplitStatus, _btnStartSplit, _btnCancelSplit, _btnLocalMerge });
-            page.Controls.Add(card);
         }
 
         void UpdateSplitPreview()
@@ -295,457 +1422,32 @@ namespace ContextToolbox
             using (var ofd = new OpenFileDialog { Title = "选择 .tbmanifest.json 清单进行本地合并", Filter = "传输清单 (*.tbmanifest.json)|*.tbmanifest.json|JSON (*.json)|*.json" })
             {
                 if (ofd.ShowDialog(this) != DialogResult.OK) return;
-                TryLoadManifestFile(ofd.FileName);
-                string partsDir = Path.GetDirectoryName(ofd.FileName);
-                string outDir = FolderPicker.PickFolder("选择合并还原文件的保存目录") ?? partsDir;
-                RunMergeInBackground(_loadedManifest, partsDir, outDir, false);
-            }
-        }
-
-        // =====================================================================
-        // Tab 2: A 机云端分包直传
-        // =====================================================================
-        void BuildSendTab(TabPage page)
-        {
-            var card = new Panel { Dock = DockStyle.Fill, BackColor = UiTheme.CardBg, Padding = new Padding(14) };
-            card.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, card.ClientRectangle, UiTheme.CardBorder, 6);
-
-            var lblH = new Label { Location = new Point(16, 14), Size = new Size(680, 24), Font = UiTheme.FontBold(10.2F), ForeColor = UiTheme.Primary, Text = "📤 分包云端直传（上传分卷 + 自动生成可给 B 机 IDM/多线程拉取的 .tbmanifest.json 清单）" };
-
-            var lSrc = new Label { Location = new Point(16, 50), Size = new Size(88, 22), Text = "待发文件:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _txtSendSrc = new TextBox { Location = new Point(108, 48), Size = new Size(504, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            var bPick = UiTheme.CreateButton("选择文件...", 618, 47, 80, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
-            bPick.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            bPick.Click += (s, e) => { using (var ofd = new OpenFileDialog { Title = "选择要分包发送的文件" }) if (ofd.ShowDialog(this) == DialogResult.OK) _txtSendSrc.Text = ofd.FileName; };
-
-            var lCh = new Label { Location = new Point(16, 84), Size = new Size(88, 22), Text = "直传通道:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _cboSendChannel = new ComboBox { Location = new Point(108, 82), Size = new Size(390, 24), DropDownStyle = ComboBoxStyle.DropDownList };
-            _cboSendChannel.Items.AddRange(new object[]
-            {
-                "OneDrive API (AppFolder · 免翻墙 · 直链喂 IDM)",
-                "S3 对象存储 (R2 / 甲骨文 / Altare · 预签名喂 IDM)",
-                "Google Drive API (Resumable · 走代理+内置多线程)",
-                "OneDrive 本地同步收件箱 (直拷进本地同步目录)"
-            });
-            string dc = (_devCfg.DefaultChannel ?? "onedrive").ToLowerInvariant();
-            _cboSendChannel.SelectedIndex = dc == "s3" ? 1 : (dc == "gdrive" ? 2 : (dc == "onedrive_local" ? 3 : 0));
-
-            var lDays = new Label { Location = new Point(510, 84), Size = new Size(76, 22), Text = "S3保留天数:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _cboSendDays = new ComboBox { Location = new Point(590, 82), Size = new Size(108, 24), DropDownStyle = ComboBoxStyle.DropDownList };
-            _cboSendDays.Items.AddRange(new object[] { "1 天", "3 天", "7 天", "30 天" });
-            _cboSendDays.SelectedIndex = 2;
-
-            var lMode = new Label { Location = new Point(16, 118), Size = new Size(88, 22), Text = "切片策略:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _cboSendMode = new ComboBox { Location = new Point(108, 116), Size = new Size(190, 24), DropDownStyle = ComboBoxStyle.DropDownList };
-            _cboSendMode.Items.AddRange(new object[] { "按固定份数均分 (默认 10 份)", "按单包上限 MB 切片" });
-            _cboSendMode.SelectedIndex = _devCfg.SplitMode == "size" ? 1 : 0;
-            _numSendVal = new NumericUpDown { Location = new Point(306, 116), Size = new Size(76, 24), Minimum = 1, Maximum = 4096, Value = _devCfg.SplitMode == "size" ? _devCfg.MaxChunkMb : _devCfg.SplitParts };
-            _cboSendMode.SelectedIndexChanged += (s, e) => { _numSendVal.Value = _cboSendMode.SelectedIndex == 1 ? _devCfg.MaxChunkMb : _devCfg.SplitParts; };
-            _chkSendMergeTail = new CheckBox { Location = new Point(394, 117), Size = new Size(156, 22), Checked = _devCfg.MergeSmallTail, Text = "小尾包(<35%)自动并包" };
-            _chkSendCleanStage = new CheckBox { Location = new Point(556, 117), Size = new Size(150, 22), Checked = true, Text = "传完自动清本地切片" };
-
-            var lOut = new Label { Location = new Point(16, 152), Size = new Size(88, 22), Text = "清单 JSON:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _txtSendManifestOut = new TextBox
-            {
-                Location = new Point(16, 178), Size = new Size(682, 162), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
-                Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Font = new Font("Consolas", 8.4F), BackColor = Color.White
-            };
-
-            _barSend = new SmoothProgressBar { Location = new Point(16, 352), Size = new Size(682, 16), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
-            _lblSendStatus = new Label { Location = new Point(16, 374), Size = new Size(682, 22), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, ForeColor = UiTheme.TextSub, Text = "提示：每上传完一个分包即写入直链与 SHA-256；发送完成后复制清单给 B 机即可极速拉取合并。" };
-
-            _btnSendStart = UiTheme.CreateButton("🚀 切片并云端分包上传", 16, 408, 196, 36, UiTheme.Primary, Color.White, true);
-            _btnSendStart.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            _btnSendStart.Click += OnSendUploadClick;
-
-            _btnSendCancel = UiTheme.CreateButton("中止", 220, 408, 72, 36, UiTheme.DangerSoft, UiTheme.Danger, false);
-            _btnSendCancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            _btnSendCancel.Enabled = false;
-            _btnSendCancel.Click += (s, e) => CancelRunning();
-
-            _btnCopyManifest = UiTheme.CreateButton("📋 复制清单 JSON 给 B 机", 502, 408, 196, 36, UiTheme.Success, Color.White, true);
-            _btnCopyManifest.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-            _btnCopyManifest.Click += (s, e) =>
-            {
-                if (!string.IsNullOrEmpty(_txtSendManifestOut.Text) && UiTheme.CopyTextSafe(_txtSendManifestOut.Text))
-                    _lblSendStatus.Text = "✔ 已复制 .tbmanifest.json 清单到剪贴板，发给 B 机粘贴即可下载合并！";
-            };
-
-            card.Controls.AddRange(new Control[] { lblH, lSrc, _txtSendSrc, bPick, lCh, _cboSendChannel, lDays, _cboSendDays, lMode, _cboSendMode, _numSendVal, _chkSendMergeTail, _chkSendCleanStage, lOut, _txtSendManifestOut, _barSend, _lblSendStatus, _btnSendStart, _btnSendCancel, _btnCopyManifest });
-            page.Controls.Add(card);
-        }
-
-        string SelectedSendChannelKey()
-        {
-            switch (_cboSendChannel.SelectedIndex)
-            {
-                case 1: return "s3";
-                case 2: return "gdrive";
-                case 3: return "onedrive_local";
-                default: return "onedrive";
-            }
-        }
-
-        void OnSendUploadClick(object sender, EventArgs e)
-        {
-            string src = (_txtSendSrc.Text ?? "").Trim().Trim('"');
-            if (string.IsNullOrEmpty(src) || !File.Exists(src)) { ModernDialog.Show(this, "提示", "请先选择有效待发文件。", ModernDialogType.Warning); return; }
-
-            string ch = SelectedSendChannelKey();
-            int[] dayVals = { 1, 3, 7, 30 };
-            int days = dayVals[Math.Max(0, Math.Min(3, _cboSendDays.SelectedIndex))];
-            bool byCount = _cboSendMode.SelectedIndex == 0;
-            int val = (int)_numSendVal.Value;
-            bool mergeTail = _chkSendMergeTail.Checked;
-            bool cleanStage = _chkSendCleanStage.Checked;
-
-            _devCfg.DefaultChannel = ch;
-            _devCfg.Save();
-
-            CancelRunning();
-            _cts = new CancellationTokenSource();
-            var ct = _cts.Token;
-            var hubCfg = ProxyHubConfig.Load();
-            _btnSendStart.Enabled = false;
-            _btnSendCancel.Enabled = true;
-
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                string stageDir = Path.Combine(Path.GetTempPath(), "ctb_send_" + Guid.NewGuid().ToString("N").Substring(0, 8));
                 try
                 {
-                    SafeUi(() => _lblSendStatus.Text = "第 1 阶段：正在流式切片并计算分卷 SHA-256...");
-                    var mf = ChunkStreamEngine.SplitFile(src, stageDir, byCount, val, (long)val * 1024L * 1024L, mergeTail, ct, (d, tot, msg) =>
+                    var mf = ChunkStreamEngine.LoadManifest(ofd.FileName);
+                    string partsDir = Path.GetDirectoryName(ofd.FileName);
+                    string outDir = FolderPicker.PickFolder("选择合并还原文件的保存目录") ?? partsDir;
+                    CancelRunning();
+                    _cts = new CancellationTokenSource();
+                    var ct = _cts.Token;
+                    ThreadPool.QueueUserWorkItem(_ =>
                     {
-                        SafeUi(() => { _barSend.Value = tot > 0 ? (int)Math.Min(30, d * 30 / tot) : 30; _lblSendStatus.Text = msg; });
-                    });
-                    mf.Channel = ch;
-
-                    long totalBytes = Math.Max(1, mf.TotalBytes);
-                    long uploadedDone = 0;
-                    for (int i = 0; i < mf.Chunks.Count; i++)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        var c = mf.Chunks[i];
-                        string lp = Path.Combine(stageDir, c.PartName);
-                        string url, fid, s3k;
-                        int idx = i;
-                        CloudChunkTransferEngine.UploadPartStreaming(ch, _appCfg, hubCfg, _devCfg, lp, mf.TransferId, days, ct, (sent, ptot) =>
+                        try
                         {
-                            long overall = uploadedDone + sent;
-                            int pct = 30 + (int)Math.Min(68, overall * 68 / totalBytes);
-                            SafeUi(() => { _barSend.Value = pct; _lblSendStatus.Text = string.Format("正在上传第 {0}/{1} 卷：{2} ({3}/{4})", idx + 1, mf.Chunks.Count, c.PartName, FormatUtil.FormatBytes(sent), FormatUtil.FormatBytes(ptot)); });
-                        }, out url, out fid, out s3k);
-                        c.DownloadUrl = url;
-                        c.FileId = fid;
-                        c.S3Key = s3k;
-                        uploadedDone += c.Size;
-                    }
-
-                    string mfJson = ChunkStreamEngine.SerializeManifest(mf);
-                    string outMfPath = Path.Combine(Path.GetDirectoryName(src) ?? stageDir, mf.FileName + ".tbmanifest.json");
-                    ChunkStreamEngine.SaveManifest(mf, outMfPath);
-
-                    if (ch == "onedrive_local" && !string.IsNullOrEmpty(_devCfg.OneDriveInboxDir))
-                    {
-                        string odMf = Path.Combine(_devCfg.OneDriveInboxDir, mf.TransferId, mf.FileName + ".tbmanifest.json");
-                        ChunkStreamEngine.SaveManifest(mf, odMf);
-                    }
-
-                    if (cleanStage) { try { Directory.Delete(stageDir, true); } catch { } }
-
-                    SafeUi(() =>
-                    {
-                        _btnSendStart.Enabled = true;
-                        _btnSendCancel.Enabled = false;
-                        _barSend.Value = 100;
-                        _txtSendManifestOut.Text = mfJson;
-                        UiTheme.CopyTextSafe(mfJson);
-                        _lblSendStatus.Text = "✔ 上传完成！清单已保存至 " + outMfPath + " 且已复制到剪贴板。";
-                        ModernDialog.Show(this, "分包直传上传完成", "全部 " + mf.Chunks.Count + " 个分包已上传完毕！\n清单已复制到剪贴板，发送给 B 机在「接收合并」页粘贴即可极速下载合并。", ModernDialogType.Success);
-                    });
-                }
-                catch (Exception ex)
-                {
-                    if (cleanStage) { try { Directory.Delete(stageDir, true); } catch { } }
-                    SafeUi(() =>
-                    {
-                        _btnSendStart.Enabled = true;
-                        _btnSendCancel.Enabled = false;
-                        _lblSendStatus.Text = "❌ 上传失败：" + ex.Message;
-                        ModernDialog.Show(this, "分包直传失败", ex.Message, ModernDialogType.Error);
-                    });
-                }
-            });
-        }
-
-        // =====================================================================
-        // Tab 3: B 机接收下载与自动校验合并
-        // =====================================================================
-        void BuildRecvTab(TabPage page)
-        {
-            var card = new Panel { Dock = DockStyle.Fill, BackColor = UiTheme.CardBg, Padding = new Padding(14) };
-            card.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, card.ClientRectangle, UiTheme.CardBorder, 6);
-
-            var lblH = new Label { Location = new Point(16, 14), Size = new Size(680, 24), Font = UiTheme.FontBold(10.2F), ForeColor = UiTheme.Primary, Text = "📥 B 机极速接收 & 自动 SHA-256 合并（支持 IDMan.exe 队列 / 内置 8~16 线程 Range 并发）" };
-
-            var bLoadFile = UiTheme.CreateButton("📂 导入 .tbmanifest.json...", 16, 46, 180, 28, UiTheme.BtnNeutral, UiTheme.TextMain, false);
-            bLoadFile.Click += (s, e) =>
-            {
-                using (var ofd = new OpenFileDialog { Title = "选择 .tbmanifest.json 清单", Filter = "传输清单 (*.tbmanifest.json)|*.tbmanifest.json|JSON (*.json)|*.json" })
-                    if (ofd.ShowDialog(this) == DialogResult.OK) TryLoadManifestFile(ofd.FileName);
-            };
-            var bPaste = UiTheme.CreateButton("📋 从剪贴板导入清单", 204, 46, 152, 28, UiTheme.PrimarySoft, UiTheme.Primary, true);
-            bPaste.Click += (s, e) =>
-            {
-                try
-                {
-                    string clip = Clipboard.GetText();
-                    _txtManifestInput.Text = clip;
-                    LoadManifestObject(ChunkStreamEngine.ParseManifestJson(clip));
-                }
-                catch (Exception ex) { ModernDialog.Show(this, "清单解析失败", ex.Message, ModernDialogType.Warning); }
-            };
-
-            var lTh = new Label { Location = new Point(372, 50), Size = new Size(76, 22), Text = "Range线程:", ForeColor = UiTheme.TextSub };
-            _cboRecvThreads = new ComboBox { Location = new Point(450, 48), Size = new Size(80, 24), DropDownStyle = ComboBoxStyle.DropDownList };
-            _cboRecvThreads.Items.AddRange(new object[] { "4 线程", "8 线程", "12 线程", "16 线程" });
-            _cboRecvThreads.SelectedIndex = _devCfg.RangeThreads >= 16 ? 3 : (_devCfg.RangeThreads >= 12 ? 2 : (_devCfg.RangeThreads >= 8 ? 1 : 0));
-
-            _chkDelAfterMerge = new CheckBox { Location = new Point(544, 49), Size = new Size(164, 22), Checked = _devCfg.DeletePartsAfterMerge, Text = "合并后自动删分卷" };
-
-            var lDir = new Label { Location = new Point(16, 84), Size = new Size(88, 22), Text = "收件箱目录:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _txtRecvDir = new TextBox { Location = new Point(108, 82), Size = new Size(504, 24), Text = _devCfg.InboxDir, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            var bPickDir = UiTheme.CreateButton("浏览...", 618, 81, 80, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
-            bPickDir.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            bPickDir.Click += (s, e) => { string d = FolderPicker.PickFolder("选择收件箱下载与合并目录"); if (!string.IsNullOrEmpty(d)) _txtRecvDir.Text = d; };
-
-            _txtManifestInput = new TextBox { Visible = false };
-            _lblRecvInfo = new Label { Location = new Point(16, 114), Size = new Size(682, 22), Font = UiTheme.FontBold(9F), ForeColor = UiTheme.Teal, Text = "尚未导入传输清单（点击上方「导入 .tbmanifest.json」或「从剪贴板导入清单」）" };
-
-            _lvRecvChunks = new DoubleBufferedListView
-            {
-                Location = new Point(16, 140), Size = new Size(682, 198),
-                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
-                View = View.Details, FullRowSelect = true, GridLines = true, BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle
-            };
-            _lvRecvChunks.Columns.Add("#", 44, HorizontalAlignment.Center);
-            _lvRecvChunks.Columns.Add("分卷文件名", 290, HorizontalAlignment.Left);
-            _lvRecvChunks.Columns.Add("大小", 96, HorizontalAlignment.Right);
-            _lvRecvChunks.Columns.Add("SHA-256 前缀", 120, HorizontalAlignment.Left);
-            _lvRecvChunks.Columns.Add("本机状态", 116, HorizontalAlignment.Center);
-
-            _barRecv = new SmoothProgressBar { Location = new Point(16, 350), Size = new Size(682, 16), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
-            _lblRecvStatus = new Label { Location = new Point(16, 372), Size = new Size(682, 22), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, ForeColor = UiTheme.TextSub, Text = "就绪（IDM 队列下载完成后，后台守护检测到 FileShare.None 独占释放会自动校验合并）" };
-
-            _btnIdmDl = UiTheme.CreateButton("🚀 调用 IDM 队列下载", 16, 406, 168, 36, UiTheme.Primary, Color.White, true);
-            _btnIdmDl.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            _btnIdmDl.Click += OnIdmQueueClick;
-
-            _btnBuiltinDl = UiTheme.CreateButton("⚡ 内置多线程下载并合并", 192, 406, 190, 36, UiTheme.Success, Color.White, true);
-            _btnBuiltinDl.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            _btnBuiltinDl.Click += OnBuiltinDlAndMergeClick;
-
-            _btnMergeNow = UiTheme.CreateButton("🔀 检查并立即合并", 390, 406, 146, 36, UiTheme.BtnNeutral, UiTheme.TextMain, false);
-            _btnMergeNow.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            _btnMergeNow.Click += (s, e) =>
-            {
-                if (_loadedManifest == null) return;
-                string saveDir = GetTaskSaveDir(_loadedManifest);
-                RunMergeInBackground(_loadedManifest, saveDir, _txtRecvDir.Text.Trim(), _chkDelAfterMerge.Checked);
-            };
-
-            _btnRecvCancel = UiTheme.CreateButton("停止", 544, 406, 72, 36, UiTheme.DangerSoft, UiTheme.Danger, false);
-            _btnRecvCancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            _btnRecvCancel.Enabled = false;
-            _btnRecvCancel.Click += (s, e) => CancelRunning();
-
-            card.Controls.AddRange(new Control[] { lblH, bLoadFile, bPaste, lTh, _cboRecvThreads, _chkDelAfterMerge, lDir, _txtRecvDir, bPickDir, _lblRecvInfo, _lvRecvChunks, _barRecv, _lblRecvStatus, _btnIdmDl, _btnBuiltinDl, _btnMergeNow, _btnRecvCancel });
-            page.Controls.Add(card);
-        }
-
-        string GetTaskSaveDir(TransferManifestDto mf)
-        {
-            string baseDir = (_txtRecvDir.Text ?? "").Trim();
-            if (string.IsNullOrEmpty(baseDir)) baseDir = _devCfg.InboxDir;
-            return Path.Combine(baseDir, "_parts_" + (mf.TransferId ?? "task"));
-        }
-
-        void TryLoadManifestFile(string path)
-        {
-            try { LoadManifestObject(ChunkStreamEngine.LoadManifest(path)); }
-            catch (Exception ex) { ModernDialog.Show(this, "读取清单失败", ex.Message, ModernDialogType.Error); }
-        }
-
-        void LoadManifestObject(TransferManifestDto mf)
-        {
-            _loadedManifest = mf;
-            _lblRecvInfo.Text = string.Format("📄 {0}  |  总大小：{1}  |  共 {2} 卷  |  通道：{3}",
-                mf.FileName, FormatUtil.FormatBytes(mf.TotalBytes), mf.Chunks.Count, mf.Channel ?? "unknown");
-
-            bool isGDrive = string.Equals(mf.Channel, "gdrive", StringComparison.OrdinalIgnoreCase);
-            _btnIdmDl.Enabled = !isGDrive;
-            _btnIdmDl.Text = isGDrive ? "IDM 不适用(用右侧内置)" : "🚀 调用 IDM 队列下载";
-
-            RefreshRecvChunksUi();
-        }
-
-        void RefreshRecvChunksUi()
-        {
-            if (_loadedManifest == null) return;
-            string saveDir = GetTaskSaveDir(_loadedManifest);
-            _lvRecvChunks.BeginUpdate();
-            _lvRecvChunks.Items.Clear();
-            foreach (var c in _loadedManifest.Chunks)
-            {
-                string p = Path.Combine(saveDir, ChunkStreamEngine.SanitizeSafeFileName(c.PartName));
-                string st = File.Exists(p) ? (new FileInfo(p).Length == c.Size ? "✔ 已就绪" : "下载中/残卷") : "待下载";
-                var li = new ListViewItem(c.Index.ToString());
-                li.SubItems.Add(c.PartName);
-                li.SubItems.Add(FormatUtil.FormatBytes(c.Size));
-                li.SubItems.Add((c.Sha256 ?? "").Length > 12 ? c.Sha256.Substring(0, 12) + "..." : (c.Sha256 ?? ""));
-                li.SubItems.Add(st);
-                _lvRecvChunks.Items.Add(li);
-            }
-            _lvRecvChunks.EndUpdate();
-        }
-
-        void SaveRecvPrefs()
-        {
-            int[] thMap = { 4, 8, 12, 16 };
-            _devCfg.InboxDir = _txtRecvDir.Text.Trim();
-            _devCfg.RangeThreads = thMap[Math.Max(0, Math.Min(3, _cboRecvThreads.SelectedIndex))];
-            _devCfg.DeletePartsAfterMerge = _chkDelAfterMerge.Checked;
-            _devCfg.Save();
-        }
-
-        void OnIdmQueueClick(object sender, EventArgs e)
-        {
-            if (_loadedManifest == null) { ModernDialog.Show(this, "提示", "请先导入 .tbmanifest.json 清单。", ModernDialogType.Warning); return; }
-            SaveRecvPrefs();
-            string idm = IdmBridge.FindIdmanExe();
-            if (string.IsNullOrEmpty(idm))
-            {
-                ModernDialog.Show(this, "未找到 IDM", "本机未检测到 IDMan.exe，请改点右侧「⚡ 内置多线程下载并合并」。", ModernDialogType.Warning);
-                return;
-            }
-            string saveDir = GetTaskSaveDir(_loadedManifest);
-            try
-            {
-                IdmBridge.EnqueueParts(idm, _loadedManifest, saveDir, ProxyHubConfig.Load());
-                _lblRecvStatus.Text = "✔ 已将全部分卷加入 IDM 下载队列（目标：" + saveDir + "），下载完成后守护或点「合并」自动验证还原。";
-                ModernDialog.Show(this, "已交给 IDM 下载", "已将 " + _loadedManifest.Chunks.Count + " 个分卷推送到 IDM 队列！\n当 IDM 下载完毕后，工具箱后台守护将自动验证合并到：\n" + _devCfg.InboxDir, ModernDialogType.Success);
-            }
-            catch (Exception ex) { ModernDialog.Show(this, "调用 IDM 失败", ex.Message, ModernDialogType.Error); }
-        }
-
-        void OnBuiltinDlAndMergeClick(object sender, EventArgs e)
-        {
-            if (_loadedManifest == null) { ModernDialog.Show(this, "提示", "请先导入 .tbmanifest.json 清单。", ModernDialogType.Warning); return; }
-            SaveRecvPrefs();
-            string saveDir = GetTaskSaveDir(_loadedManifest);
-            string finalOutDir = _devCfg.InboxDir;
-            int threads = _devCfg.RangeThreads;
-            bool delParts = _chkDelAfterMerge.Checked;
-            var mf = _loadedManifest;
-            var hubCfg = ProxyHubConfig.Load();
-
-            CancelRunning();
-            _cts = new CancellationTokenSource();
-            var ct = _cts.Token;
-            _btnBuiltinDl.Enabled = false;
-            _btnRecvCancel.Enabled = true;
-
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                try
-                {
-                    Directory.CreateDirectory(saveDir);
-                    string bearer = string.Equals(mf.Channel, "gdrive", StringComparison.OrdinalIgnoreCase) ? "gdrive"
-                        : (string.Equals(mf.Channel, "onedrive", StringComparison.OrdinalIgnoreCase) ? "onedrive" : null);
-
-                    long doneSoFar = 0;
-                    long total = Math.Max(1, mf.TotalBytes);
-
-                    for (int i = 0; i < mf.Chunks.Count; i++)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        var c = mf.Chunks[i];
-                        string partPath = Path.Combine(saveDir, ChunkStreamEngine.SanitizeSafeFileName(c.PartName));
-                        if (File.Exists(partPath) && new FileInfo(partPath).Length == c.Size)
-                        {
-                            doneSoFar += c.Size;
-                            continue;
-                        }
-                        string url = c.DownloadUrl;
-                        if (bearer == "onedrive" && !string.IsNullOrEmpty(c.FileId))
-                            url = CloudChunkTransferEngine.RefreshOneDriveDownloadUrl(c.FileId, hubCfg);
-
-                        int idx = i;
-                        MultiThreadHttpDownloader.DownloadFile(url, partPath, c.Size, bearer == "onedrive" ? null : bearer, hubCfg, threads, ct, (got, ptot) =>
-                        {
-                            int pct = (int)Math.Min(85, (doneSoFar + got) * 85 / total);
-                            SafeUi(() =>
+                            string outFile = ChunkStreamEngine.MergeAndVerify(mf, partsDir, outDir, false, ct, (d, tot, msg) =>
                             {
-                                _barRecv.Value = pct;
-                                _lblRecvStatus.Text = string.Format("正在 {0} 线程下载分卷 {1}/{2}：{3} ({4}/{5})",
-                                    threads, idx + 1, mf.Chunks.Count, c.PartName, FormatUtil.FormatBytes(got), FormatUtil.FormatBytes(ptot));
+                                SafeUi(() => { _barSplit.Value = tot > 0 ? (int)Math.Min(100, d * 100 / tot) : 100; _lblSplitStatus.Text = msg; });
                             });
-                        });
-                        doneSoFar += c.Size;
-                        SafeUi(RefreshRecvChunksUi);
-                    }
-
-                    string outFile = ChunkStreamEngine.MergeAndVerify(mf, saveDir, finalOutDir, delParts, ct, (md, mt, msg) =>
-                    {
-                        int pct = 85 + (int)Math.Min(15, mt > 0 ? md * 15 / mt : 15);
-                        SafeUi(() => { _barRecv.Value = pct; _lblRecvStatus.Text = msg; });
-                    });
-
-                    if (delParts) { try { if (Directory.Exists(saveDir) && Directory.GetFiles(saveDir).Length == 0) Directory.Delete(saveDir, false); } catch { } }
-
-                    SafeUi(() =>
-                    {
-                        _btnBuiltinDl.Enabled = true;
-                        _btnRecvCancel.Enabled = false;
-                        _barRecv.Value = 100;
-                        RefreshRecvChunksUi();
-                        ModernDialog.Show(this, "接收并合并成功", "✔ 文件已校验 SHA-256 并安全落盘：\n" + outFile, ModernDialogType.Success);
+                            SafeUi(() => ModernDialog.Show(this, "合并完成", "✔ 已通过 SHA-256 校验并还原：\n" + outFile, ModernDialogType.Success));
+                        }
+                        catch (Exception ex)
+                        {
+                            SafeUi(() => ModernDialog.Show(this, "合并未就绪/失败", ex.Message, ModernDialogType.Warning));
+                        }
                     });
                 }
-                catch (Exception ex)
-                {
-                    SafeUi(() =>
-                    {
-                        _btnBuiltinDl.Enabled = true;
-                        _btnRecvCancel.Enabled = false;
-                        _lblRecvStatus.Text = "❌ 接收失败：" + ex.Message;
-                        ModernDialog.Show(this, "接收下载失败", ex.Message, ModernDialogType.Error);
-                    });
-                }
-            });
-        }
-
-        void RunMergeInBackground(TransferManifestDto mf, string partsDir, string outDir, bool delParts)
-        {
-            CancelRunning();
-            _cts = new CancellationTokenSource();
-            var ct = _cts.Token;
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                try
-                {
-                    string outFile = ChunkStreamEngine.MergeAndVerify(mf, partsDir, outDir, delParts, ct, (d, tot, msg) =>
-                    {
-                        SafeUi(() => { _barSplit.Value = _barRecv.Value = tot > 0 ? (int)Math.Min(100, d * 100 / tot) : 100; _lblSplitStatus.Text = _lblRecvStatus.Text = msg; });
-                    });
-                    SafeUi(() => ModernDialog.Show(this, "合并完成", "✔ 已通过 SHA-256 校验并还原：\n" + outFile, ModernDialogType.Success));
-                }
-                catch (Exception ex)
-                {
-                    SafeUi(() => ModernDialog.Show(this, "合并未就绪/失败", ex.Message, ModernDialogType.Warning));
-                }
-            });
+                catch (Exception ex) { ModernDialog.Show(this, "读取清单失败", ex.Message, ModernDialogType.Error); }
+            }
         }
 
         void SafeUi(Action act)

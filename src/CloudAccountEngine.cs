@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
@@ -51,10 +52,18 @@ namespace ContextToolbox
             {
                 byte[] input = Encoding.UTF8.GetBytes(plain);
                 byte[] enc = Crypt(input, true);
-                if (enc == null) return plain;
+                if (enc == null)
+                {
+                    DiagnosticLog.Warn("DPAPI.Protect", "CryptProtectData 返回空结果，已回退明文保存");
+                    return plain;
+                }
                 return Prefix + Convert.ToBase64String(enc);
             }
-            catch { return plain; }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Warn("DPAPI.Protect", "DPAPI 加密异常，已回退明文保存", ex);
+                return plain;
+            }
         }
 
         public static string Unprotect(string stored)
@@ -65,9 +74,18 @@ namespace ContextToolbox
             {
                 byte[] raw = Convert.FromBase64String(stored.Substring(Prefix.Length));
                 byte[] dec = Crypt(raw, false);
-                return dec == null ? "" : Encoding.UTF8.GetString(dec);
+                if (dec == null)
+                {
+                    DiagnosticLog.Warn("DPAPI.Unprotect", "CryptUnprotectData 解密失败（可能是跨机直接拷贝了非加密配置文件）");
+                    return "";
+                }
+                return Encoding.UTF8.GetString(dec);
             }
-            catch { return ""; }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Warn("DPAPI.Unprotect", "DPAPI 解密异常", ex);
+                return "";
+            }
         }
 
         static byte[] Crypt(byte[] data, bool protect)
@@ -114,9 +132,117 @@ namespace ContextToolbox
     }
 
     [DataContract]
+    internal class WebDavProfile
+    {
+        [DataMember(Name = "id")] public string Id { get; set; } // "jianguoyun" | "infinicloud" | "alist" | "nextcloud" | "custom"
+        [DataMember(Name = "name", EmitDefaultValue = false)] public string Name { get; set; }
+        [DataMember(Name = "url", EmitDefaultValue = false)] public string Url { get; set; }
+        [DataMember(Name = "user", EmitDefaultValue = false)] public string User { get; set; }
+        [DataMember(Name = "password", EmitDefaultValue = false)] public string Password { get; set; }
+
+        public bool IsConfigured
+        {
+            get
+            {
+                return !string.IsNullOrEmpty(Url)
+                    && Url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                    && (!string.IsNullOrEmpty(User) || !string.IsNullOrEmpty(Password));
+            }
+        }
+
+        public WebDavProfile Clone() { return (WebDavProfile)MemberwiseClone(); }
+    }
+
+    internal class WebDavPresetDef
+    {
+        public string Id;
+        public string Title;
+        public string ShortName;
+        public string DefaultUrl;
+        public string Hint;
+    }
+
+    internal static class WebDavPresets
+    {
+        public static readonly WebDavPresetDef[] All = new[]
+        {
+            new WebDavPresetDef
+            {
+                Id = "infinicloud",
+                Title = "InfiniCLOUD (TeraCLOUD · 20GB+ 免月流限 · 同步+大文件直传推荐)",
+                ShortName = "InfiniCLOUD",
+                DefaultUrl = "https://ugui.infini-cloud.net/dav/ContextToolbox/",
+                Hint = "日本老牌免费 20GB+ WebDAV，无苛刻月流量限制，兼顾配置备份与跨机大文件自动直传。"
+            },
+            new WebDavPresetDef
+            {
+                Id = "jianguoyun",
+                Title = "坚果云 (Jianguoyun · 国内极速 · 适合配置加密同步)",
+                ShortName = "坚果云",
+                DefaultUrl = "https://dav.jianguoyun.com/dav/ContextToolbox/",
+                Hint = "国内直连极稳；注意免费版每月上传 1GB / 下载 3GB，推荐用于配置同步，大文件直传建议切 InfiniCLOUD。"
+            },
+            new WebDavPresetDef
+            {
+                Id = "alist",
+                Title = "Alist / OpenList (自建挂载阿里 / 夸克 / 115 / NAS)",
+                ShortName = "Alist",
+                DefaultUrl = "http://127.0.0.1:5244/dav/ContextToolbox/",
+                Hint = "通过 Alist WebDAV 统一挂载各类国内网盘或局域网存储。"
+            },
+            new WebDavPresetDef
+            {
+                Id = "nextcloud",
+                Title = "Nextcloud / ownCloud / 群晖威联通 NAS",
+                ShortName = "Nextcloud/NAS",
+                DefaultUrl = "https://your-nas.example.com/remote.php/dav/files/user/ContextToolbox/",
+                Hint = "私有云或家庭 NAS WebDAV 目录。"
+            },
+            new WebDavPresetDef
+            {
+                Id = "custom",
+                Title = "自定义 WebDAV 备用节点",
+                ShortName = "自定义WebDAV",
+                DefaultUrl = "https://",
+                Hint = "任意兼容标准 WebDAV (PROPFIND / MKCOL / PUT) 的存储服务。"
+            }
+        };
+
+        public static WebDavPresetDef Get(string id)
+        {
+            foreach (var p in All)
+                if (string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)) return p;
+            return All[0];
+        }
+
+        public static string GuessPresetIdFromUrl(string url)
+        {
+            string u = (url ?? "").ToLowerInvariant();
+            if (u.Contains("infini-cloud.net") || u.Contains("teracloud.jp")) return "infinicloud";
+            if (u.Contains("jianguoyun.com")) return "jianguoyun";
+            if (u.Contains(":5244/") || u.Contains("/dav/alist")) return "alist";
+            if (u.Contains("remote.php/dav") || u.Contains("nextcloud") || u.Contains("owncloud")) return "nextcloud";
+            return "jianguoyun";
+        }
+    }
+
+    [DataContract]
+    internal class DirectOAuthAppConfig
+    {
+        [DataMember(Name = "provider")] public string Provider { get; set; }
+        [DataMember(Name = "client_id", EmitDefaultValue = false)] public string ClientId { get; set; }
+        [DataMember(Name = "client_secret", EmitDefaultValue = false)] public string ClientSecret { get; set; }
+
+        public DirectOAuthAppConfig Clone() { return (DirectOAuthAppConfig)MemberwiseClone(); }
+    }
+
+    [DataContract]
     internal class CloudOAuthProfile
     {
         [DataMember(Name = "provider")] public string Provider { get; set; }
+        [DataMember(Name = "auth_mode", EmitDefaultValue = false)] public string AuthMode { get; set; } // "direct" | "broker"
+        [DataMember(Name = "client_id", EmitDefaultValue = false)] public string ClientId { get; set; }
+        [DataMember(Name = "client_secret", EmitDefaultValue = false)] public string ClientSecret { get; set; }
         [DataMember(Name = "access_token", EmitDefaultValue = false)] public string AccessToken { get; set; }
         [DataMember(Name = "refresh_token", EmitDefaultValue = false)] public string RefreshToken { get; set; }
         [DataMember(Name = "expires_at")] public long ExpiresAt { get; set; }
@@ -125,6 +251,7 @@ namespace ContextToolbox
         [DataMember(Name = "folder_id", EmitDefaultValue = false)] public string FolderId { get; set; }
 
         public bool IsBound { get { return !string.IsNullOrEmpty(AccessToken) || !string.IsNullOrEmpty(RefreshToken); } }
+        public bool IsDirectMode { get { return string.Equals(AuthMode, "direct", StringComparison.OrdinalIgnoreCase); } }
 
         public CloudOAuthProfile Clone() { return (CloudOAuthProfile)MemberwiseClone(); }
     }
@@ -134,8 +261,11 @@ namespace ContextToolbox
     {
         [DataMember(Name = "auth_broker_url", EmitDefaultValue = false)] public string AuthBrokerUrl { get; set; }
         [DataMember(Name = "webdav_pass", EmitDefaultValue = false)] public string WebDavPassword { get; set; }
+        [DataMember(Name = "active_webdav_id", EmitDefaultValue = false)] public string ActiveWebDavId { get; set; }
+        [DataMember(Name = "webdav_profiles", EmitDefaultValue = false)] public List<WebDavProfile> WebDavProfiles { get; set; }
         [DataMember(Name = "sync_passphrase", EmitDefaultValue = false)] public string SyncPassphrase { get; set; }
         [DataMember(Name = "accounts", EmitDefaultValue = false)] public List<CloudOAuthProfile> Accounts { get; set; }
+        [DataMember(Name = "direct_apps", EmitDefaultValue = false)] public List<DirectOAuthAppConfig> DirectApps { get; set; }
     }
 
     internal static class CloudAccountStore
@@ -161,16 +291,12 @@ namespace ContextToolbox
                 try
                 {
                     string path = FilePath;
-                    if (File.Exists(path))
-                    {
-                        byte[] bytes = File.ReadAllBytes(path);
-                        int off = (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) ? 3 : 0;
-                        var ser = new DataContractJsonSerializer(typeof(CloudAccountsFile));
-                        using (var ms = new MemoryStream(bytes, off, bytes.Length - off))
-                            cfg = ser.ReadObject(ms) as CloudAccountsFile;
-                    }
+                    cfg = AtomicFileStore.ReadJsonWithBak<CloudAccountsFile>(path);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    DiagnosticLog.Warn("CloudAccountStore.Load", "读取 cloud_accounts.json 失败，已回退默认空配置", ex);
+                }
                 if (cfg == null) cfg = new CloudAccountsFile();
                 if (string.IsNullOrEmpty(cfg.AuthBrokerUrl)) cfg.AuthBrokerUrl = DefaultBrokerUrl;
                 cfg.WebDavPassword = DpapiHelper.Unprotect(cfg.WebDavPassword);
@@ -181,6 +307,19 @@ namespace ContextToolbox
                     if (a == null) continue;
                     a.AccessToken = DpapiHelper.Unprotect(a.AccessToken);
                     a.RefreshToken = DpapiHelper.Unprotect(a.RefreshToken);
+                    a.ClientSecret = DpapiHelper.Unprotect(a.ClientSecret);
+                }
+                if (cfg.DirectApps == null) cfg.DirectApps = new List<DirectOAuthAppConfig>();
+                foreach (var da in cfg.DirectApps)
+                {
+                    if (da == null) continue;
+                    da.ClientSecret = DpapiHelper.Unprotect(da.ClientSecret);
+                }
+                if (cfg.WebDavProfiles == null) cfg.WebDavProfiles = new List<WebDavProfile>();
+                foreach (var wp in cfg.WebDavProfiles)
+                {
+                    if (wp == null) continue;
+                    wp.Password = DpapiHelper.Unprotect(wp.Password);
                 }
                 return cfg;
             }
@@ -195,18 +334,42 @@ namespace ContextToolbox
                 {
                     AuthBrokerUrl = string.IsNullOrEmpty(cfg.AuthBrokerUrl) ? DefaultBrokerUrl : cfg.AuthBrokerUrl.Trim().TrimEnd('/'),
                     WebDavPassword = DpapiHelper.Protect(cfg.WebDavPassword),
+                    ActiveWebDavId = cfg.ActiveWebDavId,
+                    WebDavProfiles = new List<WebDavProfile>(),
                     SyncPassphrase = DpapiHelper.Protect(cfg.SyncPassphrase),
-                    Accounts = new List<CloudOAuthProfile>()
+                    Accounts = new List<CloudOAuthProfile>(),
+                    DirectApps = new List<DirectOAuthAppConfig>()
                 };
+                if (cfg.WebDavProfiles != null)
+                {
+                    foreach (var wp in cfg.WebDavProfiles)
+                    {
+                        if (wp == null || string.IsNullOrEmpty(wp.Id)) continue;
+                        var c = wp.Clone();
+                        c.Password = DpapiHelper.Protect(c.Password);
+                        disk.WebDavProfiles.Add(c);
+                    }
+                }
                 if (cfg.Accounts != null)
                 {
                     foreach (var a in cfg.Accounts)
                     {
                         if (a == null || string.IsNullOrEmpty(a.Provider)) continue;
                         var c = a.Clone();
-                        c.AccessToken = DpapiHelper.Protect(a.AccessToken);
-                        c.RefreshToken = DpapiHelper.Protect(a.RefreshToken);
+                        c.AccessToken = DpapiHelper.Protect(c.AccessToken);
+                        c.RefreshToken = DpapiHelper.Protect(c.RefreshToken);
+                        c.ClientSecret = DpapiHelper.Protect(c.ClientSecret);
                         disk.Accounts.Add(c);
+                    }
+                }
+                if (cfg.DirectApps != null)
+                {
+                    foreach (var da in cfg.DirectApps)
+                    {
+                        if (da == null || string.IsNullOrEmpty(da.Provider)) continue;
+                        var c = da.Clone();
+                        c.ClientSecret = DpapiHelper.Protect(c.ClientSecret);
+                        disk.DirectApps.Add(c);
                     }
                 }
 
@@ -271,6 +434,144 @@ namespace ContextToolbox
                 Save(cfg);
             }
         }
+
+        public static DirectOAuthAppConfig GetDirectApp(string provider)
+        {
+            var cfg = Load();
+            foreach (var da in cfg.DirectApps)
+                if (da != null && string.Equals(da.Provider, provider, StringComparison.OrdinalIgnoreCase))
+                    return da;
+            return null;
+        }
+
+        public static void SaveDirectApp(string provider, string clientId, string clientSecret)
+        {
+            if (string.IsNullOrEmpty(provider)) return;
+            lock (SyncLock)
+            {
+                var cfg = Load();
+                cfg.DirectApps.RemoveAll(d => d != null && string.Equals(d.Provider, provider, StringComparison.OrdinalIgnoreCase));
+                cfg.DirectApps.Add(new DirectOAuthAppConfig
+                {
+                    Provider = provider.ToLowerInvariant(),
+                    ClientId = (clientId ?? "").Trim(),
+                    ClientSecret = (clientSecret ?? "").Trim()
+                });
+                Save(cfg);
+            }
+        }
+
+        /// <summary>
+        /// 加载多服务商 WebDAV 档案列表，并自动将旧版单一 WebDavUrl/User/Pass 无损迁移到对应服务商（如 InfiniCLOUD / 坚果云）。
+        /// </summary>
+        public static List<WebDavProfile> LoadWebDavProfilesWithMigration(ProxyHubConfig hubCfg, out string activeId)
+        {
+            lock (SyncLock)
+            {
+                var cfg = Load();
+                bool dirty = false;
+                string legacyUrl = (hubCfg != null ? hubCfg.WebDavUrl : "") ?? "";
+                string legacyUser = (hubCfg != null ? hubCfg.WebDavUser : "") ?? "";
+                string legacyPass = cfg.WebDavPassword ?? "";
+
+                if (cfg.WebDavProfiles.Count == 0 && !string.IsNullOrEmpty(legacyUrl.Trim()))
+                {
+                    string guessed = WebDavPresets.GuessPresetIdFromUrl(legacyUrl);
+                    var preset = WebDavPresets.Get(guessed);
+                    cfg.WebDavProfiles.Add(new WebDavProfile
+                    {
+                        Id = preset.Id,
+                        Name = preset.ShortName,
+                        Url = legacyUrl.Trim(),
+                        User = legacyUser.Trim(),
+                        Password = legacyPass
+                    });
+                    cfg.ActiveWebDavId = preset.Id;
+                    dirty = true;
+                }
+
+                activeId = !string.IsNullOrEmpty(cfg.ActiveWebDavId)
+                    ? cfg.ActiveWebDavId
+                    : (!string.IsNullOrEmpty(legacyUrl) ? WebDavPresets.GuessPresetIdFromUrl(legacyUrl) : "jianguoyun");
+
+                if (dirty) Save(cfg);
+                var copy = new List<WebDavProfile>();
+                foreach (var p in cfg.WebDavProfiles)
+                    if (p != null) copy.Add(p.Clone());
+                return copy;
+            }
+        }
+
+        public static void SaveWebDavProfiles(IEnumerable<WebDavProfile> profiles, string activeId, ProxyHubConfig hubCfg, string syncPassphrase)
+        {
+            lock (SyncLock)
+            {
+                var cfg = Load();
+                cfg.WebDavProfiles.Clear();
+                WebDavProfile activeProf = null;
+                if (profiles != null)
+                {
+                    foreach (var p in profiles)
+                    {
+                        if (p == null || string.IsNullOrEmpty(p.Id)) continue;
+                        var c = p.Clone();
+                        c.Id = c.Id.ToLowerInvariant();
+                        if (string.IsNullOrEmpty(c.Name)) c.Name = WebDavPresets.Get(c.Id).ShortName;
+                        cfg.WebDavProfiles.Add(c);
+                        if (string.Equals(c.Id, activeId, StringComparison.OrdinalIgnoreCase))
+                            activeProf = c;
+                    }
+                }
+                if (!string.IsNullOrEmpty(activeId)) cfg.ActiveWebDavId = activeId.ToLowerInvariant();
+                if (activeProf != null)
+                {
+                    cfg.WebDavPassword = activeProf.Password ?? "";
+                    if (hubCfg != null)
+                    {
+                        hubCfg.WebDavUrl = activeProf.Url ?? "";
+                        hubCfg.WebDavUser = activeProf.User ?? "";
+                    }
+                }
+                if (syncPassphrase != null) cfg.SyncPassphrase = syncPassphrase;
+                Save(cfg);
+            }
+        }
+
+        public static List<WebDavProfile> GetConfiguredWebDavProfiles(ProxyHubConfig hubCfg)
+        {
+            string activeId;
+            var all = LoadWebDavProfilesWithMigration(hubCfg ?? ProxyHubConfig.Load(), out activeId);
+            var ready = new List<WebDavProfile>();
+            // 把当前激活的排在最前面
+            foreach (var p in all)
+                if (p != null && p.IsConfigured && string.Equals(p.Id, activeId, StringComparison.OrdinalIgnoreCase))
+                    ready.Add(p);
+            foreach (var p in all)
+                if (p != null && p.IsConfigured && !string.Equals(p.Id, activeId, StringComparison.OrdinalIgnoreCase))
+                    ready.Add(p);
+            return ready;
+        }
+
+        public static WebDavProfile GetWebDavProfileById(string id, ProxyHubConfig hubCfg)
+        {
+            string activeId;
+            var all = LoadWebDavProfilesWithMigration(hubCfg ?? ProxyHubConfig.Load(), out activeId);
+            string target = string.IsNullOrEmpty(id) ? activeId : id;
+            foreach (var p in all)
+                if (p != null && string.Equals(p.Id, target, StringComparison.OrdinalIgnoreCase))
+                    return p;
+            return null;
+        }
+    }
+
+    [DataContract]
+    internal class OAuthDirectTokenResp
+    {
+        [DataMember(Name = "access_token")] public string AccessToken { get; set; }
+        [DataMember(Name = "refresh_token")] public string RefreshToken { get; set; }
+        [DataMember(Name = "expires_in")] public long ExpiresIn { get; set; }
+        [DataMember(Name = "error")] public string Error { get; set; }
+        [DataMember(Name = "error_description")] public string ErrorDescription { get; set; }
     }
 
     // ---------------------------------------------------------------- JSON DTOs
@@ -627,11 +928,260 @@ namespace ContextToolbox
             using (var ms = new MemoryStream()) { ser.WriteObject(ms, obj); return ms.ToArray(); }
         }
 
+        static string Base64UrlNoPad(byte[] data)
+        {
+            return Convert.ToBase64String(data).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        }
+
         static string RandomUrlToken(int bytesLen)
         {
             byte[] b = new byte[bytesLen];
             using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(b);
-            return Convert.ToBase64String(b).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+            return Base64UrlNoPad(b);
+        }
+
+        static string ComputePkceChallengeS256(string verifier)
+        {
+            using (var sha = SHA256.Create())
+                return Base64UrlNoPad(sha.ComputeHash(Encoding.ASCII.GetBytes(verifier)));
+        }
+
+        public static bool SupportsDirectLoopbackOAuth(string provider)
+        {
+            string p = (provider ?? "").ToLowerInvariant();
+            return p == "gdrive" || p == "onedrive" || p == "dropbox";
+        }
+
+        /// <summary>
+        /// 原生桌面应用 OAuth 2.0 + PKCE + 127.0.0.1 随机端口回环回调（零域名、零服务器、零防火墙弹窗、免管理员）
+        /// </summary>
+        public static CloudOAuthProfile LoginDirectLoopbackPkce(
+            string provider, string clientId, string clientSecret, ProxyHubConfig hubCfg, CancellationToken ct, Action<string> onProgress)
+        {
+            string prov = (provider ?? "").ToLowerInvariant();
+            if (!SupportsDirectLoopbackOAuth(prov))
+                throw new Exception(GetProviderLabel(prov) + " 暂不支持桌面回环直连，请使用 Auth 中转模式。");
+
+            string cid = (clientId ?? "").Trim();
+            string csec = (clientSecret ?? "").Trim();
+            if (string.IsNullOrEmpty(cid))
+                throw new Exception("请填写你在平台申请的桌面应用 Client ID。");
+
+            CloudAccountStore.SaveDirectApp(prov, cid, csec);
+
+            string verifier = RandomUrlToken(48);
+            string challenge = ComputePkceChallengeS256(verifier);
+            string state = RandomUrlToken(24);
+
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            string redirectUri = prov == "onedrive"
+                ? ("http://localhost:" + port + "/callback")
+                : ("http://127.0.0.1:" + port + "/callback");
+
+            string authUrl;
+            if (prov == "gdrive")
+            {
+                authUrl = "https://accounts.google.com/o/oauth2/v2/auth"
+                    + "?client_id=" + Uri.EscapeDataString(cid)
+                    + "&redirect_uri=" + Uri.EscapeDataString(redirectUri)
+                    + "&response_type=code"
+                    + "&scope=" + Uri.EscapeDataString("https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email")
+                    + "&access_type=offline&prompt=consent"
+                    + "&code_challenge=" + Uri.EscapeDataString(challenge)
+                    + "&code_challenge_method=S256"
+                    + "&state=" + Uri.EscapeDataString(state);
+            }
+            else if (prov == "onedrive")
+            {
+                authUrl = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+                    + "?client_id=" + Uri.EscapeDataString(cid)
+                    + "&redirect_uri=" + Uri.EscapeDataString(redirectUri)
+                    + "&response_type=code"
+                    + "&scope=" + Uri.EscapeDataString("offline_access User.Read Files.ReadWrite.AppFolder")
+                    + "&code_challenge=" + Uri.EscapeDataString(challenge)
+                    + "&code_challenge_method=S256"
+                    + "&state=" + Uri.EscapeDataString(state);
+            }
+            else // dropbox
+            {
+                authUrl = "https://www.dropbox.com/oauth2/authorize"
+                    + "?client_id=" + Uri.EscapeDataString(cid)
+                    + "&redirect_uri=" + Uri.EscapeDataString(redirectUri)
+                    + "&response_type=code&token_access_type=offline"
+                    + "&code_challenge=" + Uri.EscapeDataString(challenge)
+                    + "&code_challenge_method=S256"
+                    + "&state=" + Uri.EscapeDataString(state);
+            }
+
+            string authCode = null;
+            try
+            {
+                if (onProgress != null) onProgress("正在打开系统浏览器前往 " + GetProviderLabel(prov) + " 官方直连授权...");
+                Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
+
+                var sw = Stopwatch.StartNew();
+                while (sw.Elapsed.TotalSeconds < 180)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!listener.Pending())
+                    {
+                        Thread.Sleep(150);
+                        continue;
+                    }
+                    using (var client = listener.AcceptTcpClient())
+                    {
+                        client.ReceiveTimeout = 5000;
+                        client.SendTimeout = 5000;
+                        using (var ns = client.GetStream())
+                        {
+                            byte[] reqBuf = new byte[8192];
+                            int n = ns.Read(reqBuf, 0, reqBuf.Length);
+                            string reqTxt = n > 0 ? Encoding.UTF8.GetString(reqBuf, 0, n) : "";
+                            string firstLine = reqTxt.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Length > 0
+                                ? reqTxt.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)[0]
+                                : "";
+                            // 跳过浏览器自动请求的 /favicon.ico
+                            if (firstLine.IndexOf("/favicon.ico", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                byte[] r404 = Encoding.UTF8.GetBytes("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                                ns.Write(r404, 0, r404.Length);
+                                continue;
+                            }
+
+                            var qParams = ParseHttpRequestQuery(firstLine);
+                            string gotState, gotCode, gotErr, gotErrDesc;
+                            qParams.TryGetValue("state", out gotState);
+                            qParams.TryGetValue("code", out gotCode);
+                            qParams.TryGetValue("error", out gotErr);
+                            qParams.TryGetValue("error_description", out gotErrDesc);
+
+                            bool ok = string.IsNullOrEmpty(gotErr) && !string.IsNullOrEmpty(gotCode) && string.Equals(gotState, state, StringComparison.Ordinal);
+                            string html = ok
+                                ? "<!doctype html><html><head><meta charset='utf-8'><title>授权成功</title></head><body style='font-family:Microsoft YaHei,sans-serif;text-align:center;padding:60px;background:#f5f8fb;'><h2 style='color:#0f766e;'>✔ 授权成功！</h2><p style='color:#475569;'>右键菜单工具箱已收到官方直连授权码，现在可以关闭此网页返回工具箱。</p></body></html>"
+                                : "<!doctype html><html><head><meta charset='utf-8'><title>授权未完成</title></head><body style='font-family:Microsoft YaHei,sans-serif;text-align:center;padding:60px;background:#fff5f5;'><h2 style='color:#dc2626;'>❌ 授权未完成</h2><p style='color:#475569;'>" + WebUtility.HtmlEncode(gotErrDesc ?? gotErr ?? "状态校验失败或取消授权") + "</p></body></html>";
+                            byte[] body = Encoding.UTF8.GetBytes(html);
+                            byte[] head = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + body.Length + "\r\nConnection: close\r\n\r\n");
+                            ns.Write(head, 0, head.Length);
+                            ns.Write(body, 0, body.Length);
+                            ns.Flush();
+
+                            if (!string.IsNullOrEmpty(gotErr))
+                                throw new Exception("官方授权返回错误：" + gotErr + (string.IsNullOrEmpty(gotErrDesc) ? "" : (" (" + gotErrDesc + ")")));
+                            if (!string.Equals(gotState, state, StringComparison.Ordinal))
+                                throw new Exception("OAuth State 校验不匹配，已中止。");
+                            if (!string.IsNullOrEmpty(gotCode))
+                            {
+                                authCode = gotCode;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                try { listener.Stop(); } catch { }
+            }
+
+            if (string.IsNullOrEmpty(authCode))
+                throw new Exception("等待浏览器直连授权超时（180 秒），请重试。");
+
+            if (onProgress != null) onProgress("正在使用 PKCE 换取长期访问令牌...");
+            var tok = ExchangeDirectOAuthToken(prov, cid, csec, redirectUri, authCode, verifier, null, hubCfg);
+            if (tok == null || string.IsNullOrEmpty(tok.AccessToken))
+                throw new Exception("换取令牌失败：" + (tok != null ? (tok.ErrorDescription ?? tok.Error ?? "空响应") : "空响应"));
+
+            var prof = new CloudOAuthProfile
+            {
+                Provider = prov,
+                AuthMode = "direct",
+                ClientId = cid,
+                ClientSecret = csec,
+                AccessToken = tok.AccessToken,
+                RefreshToken = tok.RefreshToken ?? "",
+                ExpiresAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + (tok.ExpiresIn > 0 ? tok.ExpiresIn : 3600),
+                AccountLabel = FetchAccountLabel(prov, tok.AccessToken, hubCfg)
+            };
+            CloudAccountStore.UpsertProfile(prof);
+            return prof;
+        }
+
+        static Dictionary<string, string> ParseHttpRequestQuery(string requestLine)
+        {
+            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(requestLine)) return dict;
+            string[] parts = requestLine.Split(' ');
+            if (parts.Length < 2) return dict;
+            string pathAndQ = parts[1];
+            int qIdx = pathAndQ.IndexOf('?');
+            if (qIdx < 0 || qIdx + 1 >= pathAndQ.Length) return dict;
+            string qs = pathAndQ.Substring(qIdx + 1);
+            foreach (string kv in qs.Split('&'))
+            {
+                if (string.IsNullOrEmpty(kv)) continue;
+                int eq = kv.IndexOf('=');
+                if (eq > 0)
+                {
+                    string k = Uri.UnescapeDataString(kv.Substring(0, eq).Replace('+', ' '));
+                    string v = Uri.UnescapeDataString(kv.Substring(eq + 1).Replace('+', ' '));
+                    dict[k] = v;
+                }
+            }
+            return dict;
+        }
+
+        static OAuthDirectTokenResp ExchangeDirectOAuthToken(
+            string prov, string clientId, string clientSecret, string redirectUri,
+            string authCode, string codeVerifier, string refreshToken, ProxyHubConfig hubCfg)
+        {
+            string tokenUrl;
+            var form = new List<string>();
+            form.Add("client_id=" + Uri.EscapeDataString(clientId));
+            if (!string.IsNullOrEmpty(clientSecret))
+                form.Add("client_secret=" + Uri.EscapeDataString(clientSecret));
+
+            if (!string.IsNullOrEmpty(refreshToken))
+            {
+                form.Add("grant_type=refresh_token");
+                form.Add("refresh_token=" + Uri.EscapeDataString(refreshToken));
+            }
+            else
+            {
+                form.Add("grant_type=authorization_code");
+                form.Add("code=" + Uri.EscapeDataString(authCode));
+                form.Add("redirect_uri=" + Uri.EscapeDataString(redirectUri));
+                form.Add("code_verifier=" + Uri.EscapeDataString(codeVerifier));
+            }
+
+            if (prov == "gdrive")
+            {
+                tokenUrl = "https://oauth2.googleapis.com/token";
+            }
+            else if (prov == "onedrive")
+            {
+                tokenUrl = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
+                form.Add("scope=" + Uri.EscapeDataString("offline_access User.Read Files.ReadWrite.AppFolder"));
+            }
+            else if (prov == "dropbox")
+            {
+                tokenUrl = "https://api.dropboxapi.com/oauth2/token";
+            }
+            else
+            {
+                throw new Exception("不支持直连刷新的服务商：" + prov);
+            }
+
+            var proxy = ResolveHttpProxy(hubCfg, prov);
+            var hdrs = new Dictionary<string, string>
+            {
+                { "Content-Type", "application/x-www-form-urlencoded" },
+                { "Accept", "application/json" }
+            };
+            WebHeaderCollection rh;
+            byte[] raw = HttpSend(tokenUrl, "POST", Encoding.UTF8.GetBytes(string.Join("&", form.ToArray())), hdrs, proxy, 25000, out rh);
+            return JsonDeserialize<OAuthDirectTokenResp>(raw);
         }
 
         public static CloudOAuthProfile LoginWithBroker(
@@ -727,7 +1277,10 @@ namespace ContextToolbox
                     if (u != null) return u.BaiduName ?? u.NetdiskName ?? "百度账号";
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Warn("OAuth.UserInfo", "拉取 " + provider + " 用户资料失败，回退为「已绑定」", ex);
+            }
             return "已绑定";
         }
 
@@ -747,6 +1300,18 @@ namespace ContextToolbox
                 {
                     if (!string.IsNullOrEmpty(prof.AccessToken)) return prof.AccessToken;
                     throw new Exception(GetProviderLabel(provider) + " 登录凭证已过期，请重新登录。");
+                }
+
+                if (prof.IsDirectMode)
+                {
+                    var dRes = ExchangeDirectOAuthToken(prof.Provider, prof.ClientId, prof.ClientSecret, null, null, null, prof.RefreshToken, hubCfg);
+                    if (dRes == null || string.IsNullOrEmpty(dRes.AccessToken))
+                        throw new Exception("原生直连刷新 " + GetProviderLabel(provider) + " 令牌失败，请重新登录。");
+                    prof.AccessToken = dRes.AccessToken;
+                    if (!string.IsNullOrEmpty(dRes.RefreshToken)) prof.RefreshToken = dRes.RefreshToken;
+                    prof.ExpiresAt = now + (dRes.ExpiresIn > 0 ? dRes.ExpiresIn : 3600);
+                    CloudAccountStore.UpsertProfile(prof);
+                    return prof.AccessToken;
                 }
 
                 string diskType = GetNetDiskType(provider);
@@ -829,7 +1394,7 @@ namespace ContextToolbox
                 new Dictionary<string, string> { { "Authorization", "Bearer " + tok }, { "Content-Type", "application/json" } }, proxy, 30000, out rh2));
             if (sess == null || string.IsNullOrEmpty(sess.UploadUrl)) throw new Exception("无法创建 OneDrive 分块上传会话");
 
-            const int chunk = 4 * 1024 * 1024;
+            const int chunk = 12 * 320 * 1024; // 3.75 MiB（Graph 严格要求为 320 KiB 的整数倍）
             for (int offset = 0; offset < data.Length; offset += chunk)
             {
                 int take = Math.Min(chunk, data.Length - offset);
@@ -1156,7 +1721,7 @@ namespace ContextToolbox
         }
 
         // ---------------- WebDAV (目录 URL 下管理多版本或兼容单文件 URL)
-        static string NormalizeWebDavDir(string url)
+        public static string NormalizeWebDavDir(string url)
         {
             string u = (url ?? "").Trim();
             if (u.EndsWith(".enc", StringComparison.OrdinalIgnoreCase))
@@ -1167,12 +1732,72 @@ namespace ContextToolbox
             return u.EndsWith("/") ? u : (u + "/");
         }
 
-        static Dictionary<string, string> WebDavHeaders(string user, string pass)
+        public static Dictionary<string, string> WebDavHeaders(string user, string pass)
         {
             var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (!string.IsNullOrEmpty(user))
                 d["Authorization"] = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + (pass ?? "")));
             return d;
+        }
+
+        public static void EnsureWebDavDir(string dirUrl, string user, string pass)
+        {
+            string u = NormalizeWebDavDir(dirUrl);
+            try
+            {
+                WebHeaderCollection rh;
+                CloudAuthClient.HttpSend(u, "MKCOL", null, WebDavHeaders(user, pass), null, 15000, out rh);
+            }
+            catch { } // 405 已存在 / 301 / 409 均忽略，后续 PUT 会给出准确错误
+        }
+
+        public static List<CloudBackupEntry> WebDavListAllFiles(string dirUrlRaw, string user, string pass, string suffixFilter)
+        {
+            var res = new List<CloudBackupEntry>();
+            if (string.IsNullOrEmpty(dirUrlRaw)) return res;
+            string dirUrl = NormalizeWebDavDir(dirUrlRaw);
+            var hdrs = WebDavHeaders(user, pass);
+            hdrs["Depth"] = "1";
+            hdrs["Content-Type"] = "application/xml; charset=utf-8";
+            byte[] body = Encoding.UTF8.GetBytes("<?xml version=\"1.0\" encoding=\"utf-8\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>");
+            WebHeaderCollection rh;
+            byte[] resp;
+            try { resp = CloudAuthClient.HttpSend(dirUrl, "PROPFIND", body, hdrs, null, 20000, out rh); }
+            catch (Exception ex) { if (ex.Message.Contains("HTTP 404")) return res; throw; }
+
+            var doc = new XmlDocument();
+            doc.LoadXml(Encoding.UTF8.GetString(resp));
+            string dirPath = new Uri(dirUrl).AbsolutePath.TrimEnd('/');
+            foreach (XmlNode node in doc.GetElementsByTagName("response", "*"))
+            {
+                string href = "";
+                string lenStr = "0";
+                string mod = "";
+                foreach (XmlNode ch in node.ChildNodes)
+                {
+                    if (ch.LocalName == "href") href = ch.InnerText ?? "";
+                    else if (ch.LocalName == "propstat")
+                    {
+                        foreach (XmlNode p in ch.ChildNodes)
+                        {
+                            if (p.LocalName != "prop") continue;
+                            foreach (XmlNode pv in p.ChildNodes)
+                            {
+                                if (pv.LocalName == "getcontentlength") lenStr = pv.InnerText ?? "0";
+                                else if (pv.LocalName == "getlastmodified") mod = pv.InnerText ?? "";
+                            }
+                        }
+                    }
+                }
+                string decodedHref = Uri.UnescapeDataString(href.TrimEnd('/'));
+                if (string.Equals(decodedHref, Uri.UnescapeDataString(dirPath), StringComparison.OrdinalIgnoreCase)) continue;
+                string name = decodedHref.Contains("/") ? decodedHref.Substring(decodedHref.LastIndexOf('/') + 1) : decodedHref;
+                if (string.IsNullOrEmpty(name)) continue;
+                if (!string.IsNullOrEmpty(suffixFilter) && !name.EndsWith(suffixFilter, StringComparison.OrdinalIgnoreCase)) continue;
+                long sz; long.TryParse(lenStr, out sz);
+                res.Add(new CloudBackupEntry { Name = name, Size = sz, UploadedAt = mod, RemotePath = dirUrl + Uri.EscapeDataString(name) });
+            }
+            return res;
         }
 
         public static List<CloudBackupEntry> WebDavList(string rawUrl, string user, string pass)
@@ -1243,6 +1868,72 @@ namespace ContextToolbox
             string url = !string.IsNullOrEmpty(entry.RemotePath) ? entry.RemotePath : (NormalizeWebDavDir(rawUrl) + Uri.EscapeDataString(entry.Name));
             WebHeaderCollection rh;
             CloudAuthClient.HttpSend(url, "DELETE", null, WebDavHeaders(user, pass), null, 30000, out rh);
+        }
+
+        /// <summary>
+        /// 真实测试当前选中的同步渠道（WebDAV / Google Drive / OneDrive / 百度网盘 / Dropbox / S3 / 本地路径）读写连通性。
+        /// </summary>
+        public static string TestSyncChannelConnection(string channel, AppConfig appCfg, ProxyHubConfig hubCfg, string webDavProfileId, string webDavUrl, string webDavUser, string webDavPass)
+        {
+            string ch = (channel ?? "s3").ToLowerInvariant();
+            if (ch == "s3")
+            {
+                if (appCfg == null || !appCfg.HasCloudCredentials())
+                    throw new Exception("尚未在「☁ S3存储」页填写 Bucket / AccessKey / SecretKey。");
+                return new S3Client(appCfg).TestConnection();
+            }
+            if (ch == "webdav")
+            {
+                string url = (webDavUrl ?? "").Trim();
+                string u = (webDavUser ?? "").Trim();
+                string p = webDavPass ?? "";
+                if (string.IsNullOrEmpty(url) || !url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("请填写有效的 WebDAV HTTP/HTTPS 目录地址。");
+                if (string.IsNullOrEmpty(u))
+                    throw new Exception("请填写 WebDAV 账号。");
+
+                string dirUrl = NormalizeWebDavDir(url);
+                EnsureWebDavDir(dirUrl, u, p);
+                var backups = WebDavList(dirUrl, u, p);
+                string presetTitle = WebDavPresets.Get(string.IsNullOrEmpty(webDavProfileId) ? WebDavPresets.GuessPresetIdFromUrl(dirUrl) : webDavProfileId).ShortName;
+                string host = new Uri(dirUrl).Host;
+                return string.Format("WebDAV 连接正常！[{0} · {1}] 目录可访问（现有 {2} 个备份版本）。", presetTitle, host, backups.Count);
+            }
+            if (ch == "onedrive")
+            {
+                var list = OneDriveList(hubCfg);
+                var prof = CloudAccountStore.GetProfile("onedrive");
+                return string.Format("OneDrive 连接正常！账号 {0}（现有 {1} 个备份版本）。", prof != null ? (prof.AccountLabel ?? "已绑定") : "已绑定", list.Count);
+            }
+            if (ch == "gdrive")
+            {
+                var list = GDriveList(hubCfg);
+                var prof = CloudAccountStore.GetProfile("gdrive");
+                return string.Format("Google Drive 连接正常！账号 {0}（现有 {1} 个备份版本）。", prof != null ? (prof.AccountLabel ?? "已绑定") : "已绑定", list.Count);
+            }
+            if (ch == "baidu")
+            {
+                var list = BaiduList(hubCfg);
+                var prof = CloudAccountStore.GetProfile("baidu");
+                return string.Format("百度网盘连接正常！账号 {0}（现有 {1} 个备份版本）。", prof != null ? (prof.AccountLabel ?? "已绑定") : "已绑定", list.Count);
+            }
+            if (ch == "dropbox")
+            {
+                var list = DropboxList(hubCfg);
+                var prof = CloudAccountStore.GetProfile("dropbox");
+                return string.Format("Dropbox 连接正常！账号 {0}（现有 {1} 个备份版本）。", prof != null ? (prof.AccountLabel ?? "已绑定") : "已绑定", list.Count);
+            }
+            if (ch == "local")
+            {
+                string lp = (hubCfg != null ? hubCfg.LocalSyncFile : "") ?? "";
+                lp = lp.Trim();
+                if (string.IsNullOrEmpty(lp)) throw new Exception("请先填写本地或同步盘路径。");
+                string dir = Directory.Exists(lp) ? lp : Path.GetDirectoryName(lp);
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+                    throw new Exception("本地目标目录不存在：" + lp);
+                return "本地同步目录可用：" + dir;
+            }
+            throw new Exception("未知同步渠道：" + channel);
         }
     }
 }

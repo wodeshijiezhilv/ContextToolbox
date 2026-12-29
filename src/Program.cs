@@ -249,12 +249,12 @@ namespace ContextToolbox
             }
             if (mode == "split-send")
             {
-                Application.Run(new LargeFileTransferForm(targets.Count > 0 ? targets[0] : null, 1));
+                Application.Run(new LargeFileTransferForm(targets.Count > 0 ? targets[0] : null, 0));
                 return;
             }
             if (mode == "receive")
             {
-                Application.Run(new LargeFileTransferForm(targets.Count > 0 ? targets[0] : null, 2));
+                Application.Run(new LargeFileTransferForm(targets.Count > 0 ? targets[0] : null, 1));
                 return;
             }
             if (mode == "proxy-launch")

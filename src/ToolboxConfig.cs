@@ -1,4 +1,4 @@
-// ToolboxConfig.cs
+﻿// ToolboxConfig.cs
 // 右键菜单工具箱（ContextToolbox）统一分层配置与双泳道任务模型
 // 设计原则：
 //   1. settings.json（无敏感信息）：模块开关、热键、FFmpeg、短链模式、代理、界面偏好
@@ -13,6 +13,42 @@ using System.Text;
 
 namespace ContextToolbox
 {
+    internal static class DiagnosticLog
+    {
+        static readonly object LogLock = new object();
+
+        public static void Warn(string category, string message, Exception ex = null)
+        {
+            Write("WARN", category, message, ex);
+        }
+
+        public static void Error(string category, string message, Exception ex = null)
+        {
+            Write("ERROR", category, message, ex);
+        }
+
+        static void Write(string level, string category, string message, Exception ex)
+        {
+            try
+            {
+                lock (LogLock)
+                {
+                    Directory.CreateDirectory(AppPaths.LogDir);
+                    string logFile = Path.Combine(AppPaths.LogDir, "diag_" + DateTime.Now.ToString("yyyyMMdd") + ".log");
+                    string line = string.Format("[{0}] [{1}] [{2}] {3}{4}{5}",
+                        DateTime.Now.ToString("HH:mm:ss"),
+                        level,
+                        string.IsNullOrEmpty(category) ? "General" : category,
+                        message ?? "",
+                        ex != null ? (" | " + ex.GetType().Name + ": " + ex.Message) : "",
+                        Environment.NewLine);
+                    File.AppendAllText(logFile, line, new UTF8Encoding(false));
+                }
+            }
+            catch { }
+        }
+    }
+
     internal static class AppPaths
     {
         public const string DefaultEndpoint = "https://u3.altare.global";
@@ -1277,7 +1313,7 @@ namespace ContextToolbox
         public int LinkValidDays;
         public DateTime ExpireLocal;
         public bool Success;
-        public string Error;
+        public string Error = "";
     }
 
     internal static class FormatUtil

@@ -11,11 +11,19 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
+using System.Runtime.Serialization;
 using System.Text;
 using System.Threading;
 
 namespace ContextToolbox
 {
+    [DataContract]
+    internal class WebDavSyncBundleDto
+    {
+        [DataMember(Name = "active_id", EmitDefaultValue = false)] public string ActiveId { get; set; }
+        [DataMember(Name = "profiles", EmitDefaultValue = false)] public List<WebDavProfile> Profiles { get; set; }
+    }
+
     internal class SyncScopeOptions
     {
         public bool IncludeToolboxConfig = true; // settings.json + proxy_hub.json + secrets.local.json (多云商密钥)
@@ -116,6 +124,14 @@ namespace ContextToolbox
                     {
                         File.Copy(secPath, Path.Combine(dstTb, "secrets.local.json"), true);
                         included.Add("工具箱/多云商密钥");
+                    }
+                    string activeWdId;
+                    var wdProfs = CloudAccountStore.LoadWebDavProfilesWithMigration(hubCfg, out activeWdId);
+                    if (wdProfs.Count > 0)
+                    {
+                        byte[] wdJson = CloudAuthClient.JsonSerialize(new WebDavSyncBundleDto { ActiveId = activeWdId, Profiles = wdProfs });
+                        File.WriteAllBytes(Path.Combine(dstTb, "webdav_profiles.json"), wdJson);
+                        included.Add("工具箱/多WebDAV档案");
                     }
                 }
 
@@ -510,6 +526,18 @@ namespace ContextToolbox
                             if (!string.IsNullOrEmpty(sd)) Directory.CreateDirectory(sd);
                             File.Copy(fSec, secTarget, true);
                             restored.Add("工具箱/多云商密钥");
+                        }
+                        string fWd = Path.Combine(srcTb, "webdav_profiles.json");
+                        if (File.Exists(fWd))
+                        {
+                            var wdBundle = CloudAuthClient.JsonDeserialize<WebDavSyncBundleDto>(File.ReadAllBytes(fWd));
+                            if (wdBundle != null && wdBundle.Profiles != null && wdBundle.Profiles.Count > 0)
+                            {
+                                var reloadedHub = ProxyHubConfig.Load();
+                                CloudAccountStore.SaveWebDavProfiles(wdBundle.Profiles, wdBundle.ActiveId, reloadedHub, null);
+                                reloadedHub.Save();
+                                restored.Add("工具箱/多WebDAV档案(DPAPI落盘)");
+                            }
                         }
                     }
                     if (scope.IncludeAuditDb)

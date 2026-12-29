@@ -17,15 +17,15 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("右键菜单工具箱 (ContextToolbox)")]
 [assembly: AssemblyProduct("ContextToolbox")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
-[assembly: AssemblyInformationalVersion("1.1.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyInformationalVersion("1.1.1")]
 
 namespace ContextToolbox
 {
     internal static class AppVersionInfo
     {
-        public const string Version = "1.1.0";
+        public const string Version = "1.1.1";
         public const string RepoOwner = "wodeshijiezhilv";
         public const string RepoName = "ContextToolbox";
 
@@ -132,7 +132,10 @@ namespace ContextToolbox
                     string name = Path.GetFileName(src);
                     File.Copy(src, Path.Combine(dst, name), true);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    DiagnosticLog.Warn("AutoUpdate.Backup", "升级前备份文件失败：" + src, ex);
+                }
             }
             return dst;
         }

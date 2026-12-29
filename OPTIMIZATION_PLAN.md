@@ -165,3 +165,57 @@
 - [x] 超大文件零压缩流切片器 + `.tbmanifest.json` 清单协议（§14.3，兼作 Telegram 大包切片快捷工具）：[`LargeFileTransferForm.cs`](src/LargeFileTransferForm.cs) 支持按固定份数（默认 10 份）与按单卷上限（默认 600 MB + <35% 尾包自动并包）切片，已接入右键菜单（`--split-send` / `--receive`）与工具箱快捷入口。
 - [x] 多通道大文件分包上传 + B 机接收自动合并（§14.2 / §14.4）：支持 OneDrive `createUploadSession`（获取 `@microsoft.graph.downloadUrl` 推入 `IDMan.exe` 批量队列）、S3 预签名（推入 `IDMan.exe`）、Google Drive `resumable`（4MB 对齐 + `308` 续传 + 内置 4~16 线程 HTTP `Range` 下载器含 `401` 刷新与 ProxyHub 代理）；`FileShare.None` 独占检测 + 逐卷/整文件 SHA-256 校验自动合并及可选自动清理临时分卷。
 - [ ] 远期可选扩展（§3 / §4）：CF Worker WebSocket DO 在线信令、设备配对指纹与局域网/IPv6 直连竞速。
+
+---
+
+## 八、认证方式演进方案（2026-12-29 记录，先记录后改）
+
+> 背景：现行 Google 认证链为「DNSHE 免费域名 → Cloudflare 托管自定义域名 → Google 认证 → Cloudflare Auth Broker 中转」，步骤繁琐且单点依赖免费域名。用户确认 DNSHE 目前安稳，但需谨防万一（过期/回收/规则变化会导致所有用户 OAuth 登录一起中断）。v1.1.0 已移除内置个人 Broker 地址，改为用户自填。
+
+### 结论：直连扶正为默认，Broker 降级为可选
+- [x] **默认直连模式（已落地）**：[`CloudAccountEngine.cs`](src/CloudAccountEngine.cs) 已实现桌面应用型 OAuth 客户端 + 纯 `TcpListener(127.0.0.1, 0)` 本地回环回调 + PKCE（免管理员、零防火墙弹窗），用户自带 Google Cloud / Azure / Dropbox Client ID（BYO），`client_secret` 与 `refresh_token` 均仅存本机 DPAPI，刷新直连官方令牌接口，零域名、零服务器、零中转。`drive.file` 为非敏感权限，无需 Google 审核；切勿升级到 `drive` 全盘受限权限。
+- [x] **配置向导（已落地）**：[`CloudSyncControl.cs`](src/CloudSyncControl.cs) 新增 [`DirectOAuthLoginDialog`](src/CloudSyncControl.cs) 图文直连授权向导（按钮直达 GCP / Azure / Dropbox 申请页，附带 Google OAuth 同意屏幕点「发布应用」防 7 天过期提示），Broker 留空点击登录自动引导至免域名直连模式。
+- [x] **零 OAuth 通道补齐**：设备直传与云端收件箱已完整打通 **WebDAV（坚果云 / Alist / Nextcloud）** 与 **S3 / OneDrive 本地同步文件夹**，无任何 Auth 中转链接即可跨机全自动静默收发。
+- [ ] **Broker 可选模式（保留）**：给不想建 GCP 项目的用户，地址由用户自填自建服务；不再内置任何个人地址。OneDrive/Dropbox 支持公开客户端 PKCE 直连，百度网盘相对麻烦，可继续走 Broker 或自填密钥。
+- [ ] **红线**：不得把个人 Client Secret 写进开源代码/公开仓库（Google 条款禁止，泄露会被刷配额甚至吊销）。
+
+### DNSHE 免费域名防万一清单
+- [ ] 记录域名到期日与续期规则，提前续期并开自动提醒；账号开两步验证，注册邮箱保持可用。
+- [ ] 导出并备份 Cloudflare DNS 记录与 Worker/KV 配置（Broker 部署脚本、环境变量清单），确保换域名/换账号能一键重建。
+- [ ] 预备备用域名方案：长期托管 Broker 则考虑购买自有域名（年费几十元级），免费域名只作过渡；切换时同步更新 Google Cloud 授权回调 URI 与客户端默认配置。
+- [ ] 客户端保留直连模式作为兜底：Broker/域名故障时用户可切直连继续用，不被单点绑死。
+- [ ] 发布前按脱敏清单检查：代码/文档/产物不得含个人 Broker 地址、Client Secret、个人域名（与 SnapLens 验收清单 Q 节同口径）。
+
+---
+
+## 九、2026-12-29 实用主义验收发现与收口清单（Batch 1 复验门槛已完成）
+
+> 验收口径：v1.1.1 针对设置体验、入口收敛与工程卫生完成第一批整改（复验门槛 4 项 + CS0649 清零 + 三页提示清晰化均已落地，待实机复验）。
+> 当前源码编译基线：`csc.exe /optimize+ /platform:x64 /warn:4` 编译 **exit=0，0 错误、0 警告、0 缺失 BOM**。
+
+### 1. 设置窗口信息架构（P0 · 用户点名问题）
+- [x] **设置太挤且不可伸缩**：[`SettingsForm.cs`](src/SettingsForm.cs) 已改为 `FormBorderStyle.Sizable` + `MinimumSize(740, 560)` + 默认 `780×620` + 6 个页签全部 `AutoScroll = true`；卡片加宽并补齐左右 `Anchor`，[`BuildCloudTab`](src/SettingsForm.cs) 拆分原本拥挤的 Region / 配额 / 默认保留行，[`BuildAccountSyncTab`](src/SettingsForm.cs) 使用可随内容伸缩的 `AutoSize + GrowAndShrink` 与 `AutoScroll` 消除裁切。
+- [x] **缺少功能搜索**：[`SettingsForm.cs`](src/SettingsForm.cs) 顶部新增 **「🔍 搜索设置」** 即时检索框与下拉列表（覆盖 21 项常用设置关键字，支持上下键与回车直达目标页签、自动滚动至视口并闪烁高亮目标控件）；[`MainCenterForm.cs`](src/MainCenterForm.cs) 顶栏提供 **「🔍 搜索设置」** 快捷入口直接打开并聚焦搜索框。
+- [x] **页签语义重叠**：页签明确区分为 **「☁ 云分享 (S3)」**（用于右键文件上传与外链分享）与 **「🔑 配置同步与账号」**（用于跨机加密配置备份、多 WebDAV / OAuth 账号绑定与 `config.enc` 离线密钥包），并在 S3 页提供跳转提示。
+
+### 2. 功能入口碎片化（P1）
+- [x] **设备直传入口收敛与命名统一**：移除控制中心顶栏重复的「📦 设备直传」，收敛为 **功能总览页「📦 设备直传与收件箱」主入口** + **工具页「📦 设备直传（发送 / 切片）」/「📥 云端收件箱」上下文入口**（以及右键菜单/托盘入口）。
+- [x] **账号与同步入口收敛**：移除顶栏重复的「🔑 账号与同步」，保留「⚙ 统一设置 → 🔑 配置同步与账号」与「🔍 搜索设置」直达。
+- [x] **config.enc 导入/导出移出底栏**：底栏仅保留上下文感知的测试按钮 + 取消 + 保存，导入/导出 `config.enc` 收口进「🔑 配置同步与账号」底部独立卡片。
+
+### 3. 交互与逻辑风险（P1）
+- [x] **保存解耦容错**：[`SettingsForm.cs`](src/SettingsForm.cs) `OnSaveClick` 已拆分为核心设置保存、云同步输入保存、右键注册表刷新、托盘守护热重载 4 个独立异常隔离步骤，联动项出错仅提示警告，不再连坐丢失核心模块/S3 设置。
+- [x] **测试按钮语义按页签联动**：[`SettingsForm.cs`](src/SettingsForm.cs) `_btnTest` 改为仅在「☁ 云分享 (S3)」显示 **「🔗 测试 S3 连接」**、在「🔑 配置同步与账号」显示 **「🔗 测试当前渠道」**，在模块/外置右键/快捷键/网络页签自动隐藏，杜绝误导。
+- [x] **右键菜单膨胀**：[`UiControls.cs`](src/UiControls.cs) 已升级为二级分层级联菜单——高频单点操作（极速复制/移动、一键解锁、复制路径、撤销、打开控制中心）留在第一层，其余按功能归入「📦 发送与云端分享 ▶」「🔓 更多解锁操作 ▶」「🛠 更多快捷工具 ▶」「🗂 目录整理与打包工具 ▶」「📥 传输队列与收件箱 ▶」子菜单（文件菜单 14→8 项、文件夹 13→7 项、空白处 11→5 项），同时去掉硬编码 `Altare` 字样。
+- [x] **设备直传三页说明补齐**：[`LargeFileTransferForm.cs`](src/LargeFileTransferForm.cs) 三页签已补充通道差异说明、默认收件箱落盘路径（`_devCfg.InboxDir`）以及第 3 页「纯本地离线切片、不自动上传」明确提示。
+
+### 4. 工程卫生与文档一致性（P0/P2）
+- [x] **P0 · 修复 6 个文件丢失 UTF-8 BOM + 新增 `.editorconfig` 防复发**：已通过 `fix-bom.ps1` 全量规范化为 UTF-8 with BOM + CRLF，并新增 [`.editorconfig`](.editorconfig) 约束编辑器保存 `.cs`/`.ps1` 强制 `utf-8-bom + crlf`，全仓缺失 BOM 数为 **0**。
+- [x] **P2 · 清零 7 个 `CS0649` 编译警告**：[`LocalHotkeyBridge.cs`](src/LocalHotkeyBridge.cs) 补齐 `FastCopyProgressSnap` 默认初始值，[`ToolboxConfig.cs`](src/ToolboxConfig.cs) 初始化 `UploadResultItem.Error`，[`LargeFileTransferEngine.cs`](src/LargeFileTransferEngine.cs) 移除未使用的 `CloudInboxItem.RemoteManifestPath`，`/warn:4 /warnaserror+` 零警告通过。
+- [x] **P2 · 关键路径静默失败收敛**：在 [`ToolboxConfig.cs`](src/ToolboxConfig.cs) 新增线程安全诊断日志 `DiagnosticLog`（写入 `logs\diag_yyyyMMdd.log`），并为 `DpapiHelper.Protect/Unprotect`、`CloudAccountStore.Load`（同时接入 `.bak` 回退）、`OAuth.UserInfo`、`AutoUpdateEngine` 升级前备份、`DeviceTransferConfig` 写盘、`CloudDeviceInbox` 接收后云端清理、以及 `TransferDaemon` 的 `InboxAutoMergeLoop` / `CloudInboxSyncLoop` 异常路径全部补齐日志记录。
+- [x] **P2 · 文档与验收矩阵同步**：已更新 [设备直传清单 §14.5 / §14.6](右键工具箱-设备直传设计清单.md)，补齐技术核验落地结论与实机/自动化验收矩阵（中文名、同名防覆盖、小文件免切片、尾包并包、SHA-256 篡改拦截、多 WebDAV 渠道）。
+- [x] **P2 · IDE 导航 `.csproj` + 轻量 `csc.exe` 自测套件**：已新增 [`ContextToolbox.csproj`](ContextToolbox.csproj) 与 [`tests/Run-SelfTests.ps1`](tests/Run-SelfTests.ps1)（含 [`tests/SelfTestRunner.cs`](tests/SelfTestRunner.cs)），一键执行 BOM/CRLF 校验 + 全源码 `/warn:4 /warnaserror+` 编译 + 5 大核心模块单测。
+- [ ] **P2 · 远期代码结构拆分**：后续版本按需拆分 2000+ 行单文件（`UndoTreeStore.cs`、`LargeFileTransferEngine.cs`、`TransferDaemon.cs`、`MainCenterForm.cs`）及合并 `Build-Setup.ps1` / `Install-Toolbox.ps1` 公共编译逻辑。
+
+### 5. 验收结论与复验门槛
+- **复验门槛 & Batch 2 工程卫生状态**：① 6 个 BOM 清零 + `.editorconfig` 防复发 ✔；② 设置窗可缩放/可滚动 ✔；③ 设置项搜索直达与高亮 ✔；④ 顶栏与底栏入口收敛 ✔；⑤ 关键路径诊断日志 + `.csproj` + `Run-SelfTests.ps1` 零警告自测全绿 ✔ → **可进入最终实机验收，确认无误后统一提交发布**。

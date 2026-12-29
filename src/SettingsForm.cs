@@ -260,18 +260,39 @@ namespace ContextToolbox
         ComboBox _cboParallel;
         CheckBox _chkAutoUpdate;
 
+        TabControl _tabs;
+        TextBox _txtSearch;
+        ListBox _lstSearchResults;
         Label _lblFooterMsg;
         Button _btnTest, _btnImportEnc, _btnExportEnc, _btnSave;
 
+        class SettingSearchEntry
+        {
+            public string Title;
+            public string Keywords;
+            public int TabIndex;
+            public Control Target;
+            public override string ToString() { return Title; }
+        }
+        readonly System.Collections.Generic.List<SettingSearchEntry> _searchIndex = new System.Collections.Generic.List<SettingSearchEntry>();
+
         readonly int _initialTab;
+        readonly bool _focusSearchOnOpen;
+        readonly string _initialSearchQuery;
         public AppConfig SavedConfig { get; private set; }
 
-        public SettingsForm(AppConfig existing) : this(existing, 0) { }
+        public SettingsForm(AppConfig existing) : this(existing, 0, false, null) { }
 
-        public SettingsForm(AppConfig existing, int initialTab)
+        public SettingsForm(AppConfig existing, int initialTab) : this(existing, initialTab, false, null) { }
+
+        public SettingsForm(AppConfig existing, int initialTab, bool focusSearch) : this(existing, initialTab, focusSearch, null) { }
+
+        public SettingsForm(AppConfig existing, int initialTab, bool focusSearch, string initialSearchQuery)
         {
             _editing = existing != null ? existing.Clone() : AppConfig.LoadUnified();
             _initialTab = initialTab;
+            _focusSearchOnOpen = focusSearch;
+            _initialSearchQuery = (initialSearchQuery ?? "").Trim();
             InitProfileDrafts();
             InitHotkeyDraft();
             InitTopMenuDraft();
@@ -279,6 +300,22 @@ namespace ContextToolbox
             UpdateFfmpegHint();
             UpdateWorkerFields();
             UpdateTopMenuPreview();
+            BuildSearchIndex();
+            if (_focusSearchOnOpen || !string.IsNullOrEmpty(_initialSearchQuery))
+            {
+                Shown += (s, e) =>
+                {
+                    if (_txtSearch == null) return;
+                    _txtSearch.Focus();
+                    if (!string.IsNullOrEmpty(_initialSearchQuery))
+                    {
+                        _txtSearch.Text = _initialSearchQuery;
+                        _txtSearch.SelectionStart = _txtSearch.Text.Length;
+                        if (_lstSearchResults != null && _lstSearchResults.Items.Count == 1)
+                            ActivateSelectedSearchResult();
+                    }
+                };
+            }
         }
 
         void InitProfileDrafts()
@@ -319,26 +356,110 @@ namespace ContextToolbox
         void InitializeUi()
         {
             UiTheme.ApplyFormBase(this);
-            Text = "右键菜单工具箱 — 统一设置（分层配置）";
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
+            Text = "右键菜单工具箱 — 统一设置（可缩放 · 支持搜索直达）";
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MaximizeBox = true;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(700, 548);
+            MinimumSize = new Size(740, 560);
+            ClientSize = new Size(780, 620);
 
-            var tabs = new TabControl
+            // 顶部即时搜索栏（支持关键词直达任意设置项）
+            var searchBar = new Panel
             {
-                Location = new Point(12, 12),
-                Size = new Size(676, 454),
+                Location = new Point(12, 10),
+                Size = new Size(756, 36),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                BackColor = UiTheme.CardBg
+            };
+            searchBar.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, searchBar.ClientRectangle, UiTheme.CardBorder, 6);
+            searchBar.Resize += (s, e) => searchBar.Invalidate();
+
+            var lblSearch = new Label
+            {
+                Location = new Point(10, 7),
+                Size = new Size(84, 22),
+                Font = UiTheme.FontBold(8.8F),
+                ForeColor = UiTheme.Primary,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Text = "🔍 搜索设置:"
+            };
+            _txtSearch = new TextBox
+            {
+                Location = new Point(98, 6),
+                Size = new Size(586, 24),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            UiTheme.SetPlaceholder(_txtSearch, "输入关键词直达设置，如：WebDAV / InfiniCLOUD / F10 / config.enc / Ctrl+V / FFmpeg / 自动更新 / 代理");
+            _txtSearch.TextChanged += OnSearchTextChanged;
+            _txtSearch.KeyDown += OnSearchKeyDown;
+
+            var btnClearSearch = UiTheme.CreateButton("清除", 690, 5, 56, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnClearSearch.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnClearSearch.Click += (s, e) => { _txtSearch.Text = ""; _lstSearchResults.Visible = false; };
+
+            searchBar.Controls.AddRange(new Control[] { lblSearch, _txtSearch, btnClearSearch });
+
+            _tabs = new TabControl
+            {
+                Location = new Point(12, 54),
+                Size = new Size(756, 484),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
                 Font = UiTheme.FontRegular(9.2F)
             };
 
-            var tabModules     = new TabPage(" 🧩 模块开关 ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
-            var tabTopMenu     = new TabPage(" 📌 外置右键 ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
-            var tabHotkeys     = new TabPage(" ⌨ 快捷键 ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
-            var tabCloud       = new TabPage(" ☁ S3存储 ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
-            var tabFfNet       = new TabPage(" 🎬 FFmpeg/网络 ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
-            var tabAccountSync = new TabPage(" 🔑 账号与云同步 ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
+            var tabSize = new Size(748, 456);
+            var tabModules     = new TabPage(" 🧩 模块开关 ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabSize, AutoScroll = true, AutoScrollMargin = new Size(0, 12) };
+            var tabTopMenu     = new TabPage(" 📌 外置右键 ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabSize, AutoScroll = true, AutoScrollMargin = new Size(0, 12) };
+            var tabHotkeys     = new TabPage(" ⌨ 快捷键 ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabSize, AutoScroll = true, AutoScrollMargin = new Size(0, 12) };
+            var tabCloud       = new TabPage(" ☁ 云分享 (S3) ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabSize, AutoScroll = true, AutoScrollMargin = new Size(0, 12) };
+            var tabFfNet       = new TabPage(" 🎬 FFmpeg/网络 ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabSize, AutoScroll = true, AutoScrollMargin = new Size(0, 12) };
+            var tabAccountSync = new TabPage(" 🔑 配置同步与账号 ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabSize, AutoScroll = true, AutoScrollMargin = new Size(0, 12) };
+
+            _lblFooterMsg = new Label
+            {
+                Location = new Point(14, 546),
+                Size = new Size(752, 20),
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                Font = UiTheme.FontRegular(8.3F),
+                ForeColor = UiTheme.TextSub,
+                Text = "保存设置后将自动同步更新右键菜单，并热通知后台单托盘守护立即生效。"
+            };
+
+            _btnTest = UiTheme.CreateButton("🔗 测试连接", 12, 574, 134, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnTest.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _btnTest.Click += OnTestCloudClick;
+
+            var btnCancel = UiTheme.CreateButton("取消", 562, 574, 88, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnCancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            btnCancel.DialogResult = DialogResult.Cancel;
+
+            _btnSave = UiTheme.CreateButton("💾 保存并应用", 658, 574, 110, 34, UiTheme.Primary, Color.White, true);
+            _btnSave.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            _btnSave.Click += OnSaveClick;
+
+            _lstSearchResults = new ListBox
+            {
+                Location = new Point(110, 44),
+                Size = new Size(586, 184),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Font = UiTheme.FontRegular(9.0F),
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.White,
+                Visible = false,
+                IntegralHeight = false
+            };
+            _lstSearchResults.Click += (s, e) => ActivateSelectedSearchResult();
+            _lstSearchResults.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter) { ActivateSelectedSearchResult(); e.SuppressKeyPress = true; }
+                else if (e.KeyCode == Keys.Escape) { _lstSearchResults.Visible = false; _txtSearch.Focus(); e.SuppressKeyPress = true; }
+            };
+
+            // 先挂载 TabPages 与 Controls 再构建页签内部控件，确保 Anchor 与滚动区正确
+            _tabs.TabPages.AddRange(new[] { tabModules, tabTopMenu, tabHotkeys, tabCloud, tabFfNet, tabAccountSync });
+            Controls.AddRange(new Control[] { searchBar, _tabs, _lblFooterMsg, _btnTest, btnCancel, _btnSave, _lstSearchResults });
+            _lstSearchResults.BringToFront();
 
             BuildModulesTab(tabModules);
             BuildTopMenuTab(tabTopMenu);
@@ -347,57 +468,176 @@ namespace ContextToolbox
             BuildFfmpegNetTab(tabFfNet);
             BuildAccountSyncTab(tabAccountSync);
 
-            tabs.TabPages.AddRange(new[] { tabModules, tabTopMenu, tabHotkeys, tabCloud, tabFfNet, tabAccountSync });
-            if (_initialTab >= 0 && _initialTab < tabs.TabPages.Count) tabs.SelectedIndex = _initialTab;
+            if (_initialTab >= 0 && _initialTab < _tabs.TabPages.Count) _tabs.SelectedIndex = _initialTab;
+            _tabs.SelectedIndexChanged += (s, e) => UpdateFooterTestButton();
+            UpdateFooterTestButton();
+        }
 
-            _lblFooterMsg = new Label
+        void UpdateFooterTestButton()
+        {
+            if (_btnTest == null || _tabs == null) return;
+            if (_tabs.SelectedIndex == 3)
             {
-                Location = new Point(14, 474),
-                Size = new Size(672, 20),
-                Font = UiTheme.FontRegular(8.3F),
-                ForeColor = UiTheme.TextSub,
-                Text = "保存设置后将自动同步更新右键菜单，并热通知后台单托盘守护立即生效。"
+                _btnTest.Visible = true;
+                _btnTest.Text = "🔗 测试 S3 连接";
+            }
+            else if (_tabs.SelectedIndex == 5)
+            {
+                _btnTest.Visible = true;
+                _btnTest.Text = "🔗 测试当前渠道";
+            }
+            else
+            {
+                _btnTest.Visible = false;
+            }
+        }
+
+        void RegisterSearch(string title, string keywords, int tabIndex, Control target)
+        {
+            if (target == null) return;
+            _searchIndex.Add(new SettingSearchEntry { Title = title, Keywords = (title + " " + keywords).ToLowerInvariant(), TabIndex = tabIndex, Target = target });
+        }
+
+        void BuildSearchIndex()
+        {
+            _searchIndex.Clear();
+            RegisterSearch("🧩 FastCopy 本地极速复制 / 移动开关", "fastcopy 复制 移动 撤销 模块", 0, _chkModFastCopy);
+            RegisterSearch("🧩 本地复制/移动弹出独立前台进度窗", "进度窗 前台 静默 localusefgwindow", 0, _chkLocalFgWindow);
+            RegisterSearch("🧩 云端对象存储分享模块开关 (S3)", "altare s3 云端 分享 视频 模块", 0, _chkModAltare);
+            RegisterSearch("🧩 文件占用解锁模块开关 (Unlocker)", "unlocker 解锁 占用 粉碎", 0, _chkModUnlocker);
+            RegisterSearch("🧩 快捷工具与批量整理模块开关", "快捷 复制路径 哈希 解散 归档 混淆 打包", 0, _chkModQuick);
+            RegisterSearch("🧩 ClipGuard 剪贴板监控与网易 UU 自动断环", "clipguard 剪贴板 uu 断环 守护", 0, _chkClipGuard);
+            RegisterSearch("🧩 云端上传完成后自动复制分享链接", "自动复制 链接 剪贴板", 0, _chkDaemonAutoCopy);
+
+            RegisterSearch("📌 自定义外置顶层右键菜单（顺序与文案）", "右键 外置 顶层 菜单 顺序 改名 置顶", 1, _lvTopMenu);
+
+            if (_hkBoxes.ContainsKey("open_center")) RegisterSearch("⌨ 一键打开工具箱控制中心快捷键 (F10)", "f10 f9 快捷键 热键 唤起 呼出 控制中心", 2, _hkBoxes["open_center"]);
+            if (_hkBoxes.ContainsKey("copy")) RegisterSearch("⌨ 极速复制 / 剪切 / 粘贴热键 (Alt+C/X/V)", "alt+c alt+x alt+v 快捷键 热键 复制 粘贴", 2, _hkBoxes["copy"]);
+            if (_hkBoxes.ContainsKey("unlock")) RegisterSearch("⌨ 一键解除占用 / 粉碎热键 (Alt+U)", "alt+u alt+shift+d 解锁 粉碎 热键", 2, _hkBoxes["unlock"]);
+            RegisterSearch("⌨ 智能接管资源管理器原生 Ctrl+C/X/V/Z/Y", "ctrl+c ctrl+v ctrl+z ctrl+y 接管 资源管理器 钩子", 2, _chkExplorerCtrlTakeover);
+
+            RegisterSearch("☁ 云分享 S3 服务商预设（Altare / 甲骨文 / R2 / AWS / MinIO）", "s3 altare r2 cloudflare oracle 甲骨文 minio 桶 bucket 分享", 3, _cboProvider);
+            RegisterSearch("☁ S3 桶名 / Access Key / Secret Key / Endpoint", "bucket ak sk secret endpoint 密钥 凭证", 3, _txtBucket);
+            RegisterSearch("☁ S3 配额上限 / 默认保留天数 / Path-Style 寻址", "配额 保留 天数 path-style region 区域", 3, _txtRegion);
+            RegisterSearch("☁ 分享链接样式与 Cloudflare Worker 短链域名", "短链 worker 预签名 raw 链接 微信", 3, _cboShortMode);
+
+            RegisterSearch("🎬 FFmpeg 路径与视频压缩默认预设", "ffmpeg 视频 压缩 h264 预设 1080p", 4, _txtFfmpegPath);
+            RegisterSearch("🌐 S3 强制直连绕过系统代理 & 分片并发线程数", "代理 proxy 直连 线程 并发 限速 上传速度", 4, _chkBypassProxy);
+            RegisterSearch("🔄 GitHub 软件版本与每日自动检查更新", "更新 版本 github 自动更新 升级 check update", 4, _chkAutoUpdate);
+
+            RegisterSearch("🔑 多 WebDAV（InfiniCLOUD / 坚果云 / Alist）与多网盘配置云同步", "webdav infinicloud 坚果云 alist nextcloud onedrive googledrive google 百度 dropbox 同步 备份 密码 auth broker 直连 免域名", 5, _cloudSync);
+            RegisterSearch("🔐 导入 / 导出 S3 加密密钥包 (config.enc)", "config.enc 导入 导出 加密 密钥包 换机", 5, _btnImportEnc);
+        }
+
+        void OnSearchTextChanged(object sender, EventArgs e)
+        {
+            string q = (_txtSearch.Text ?? "").Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(q))
+            {
+                _lstSearchResults.Visible = false;
+                return;
+            }
+            string[] tokens = q.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            _lstSearchResults.BeginUpdate();
+            _lstSearchResults.Items.Clear();
+            foreach (var item in _searchIndex)
+            {
+                bool match = true;
+                foreach (string tk in tokens)
+                    if (!item.Keywords.Contains(tk)) { match = false; break; }
+                if (match) _lstSearchResults.Items.Add(item);
+            }
+            _lstSearchResults.EndUpdate();
+            if (_lstSearchResults.Items.Count > 0)
+            {
+                _lstSearchResults.SelectedIndex = 0;
+                _lstSearchResults.Height = Math.Min(210, _lstSearchResults.Items.Count * 24 + 8);
+                _lstSearchResults.Visible = true;
+                _lstSearchResults.BringToFront();
+            }
+            else
+            {
+                _lstSearchResults.Visible = false;
+            }
+        }
+
+        void OnSearchKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Down && _lstSearchResults.Visible && _lstSearchResults.Items.Count > 0)
+            {
+                _lstSearchResults.Focus();
+                e.SuppressKeyPress = true;
+            }
+            else if (e.KeyCode == Keys.Enter && _lstSearchResults.Visible && _lstSearchResults.Items.Count > 0)
+            {
+                ActivateSelectedSearchResult();
+                e.SuppressKeyPress = true;
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                _lstSearchResults.Visible = false;
+                e.SuppressKeyPress = true;
+            }
+        }
+
+        void ActivateSelectedSearchResult()
+        {
+            var entry = _lstSearchResults.SelectedItem as SettingSearchEntry;
+            _lstSearchResults.Visible = false;
+            if (entry == null) return;
+            if (entry.TabIndex >= 0 && entry.TabIndex < _tabs.TabPages.Count)
+                _tabs.SelectedIndex = entry.TabIndex;
+
+            var page = _tabs.SelectedTab;
+            if (entry.Target != null && !entry.Target.IsDisposed)
+            {
+                try { if (page != null) page.ScrollControlIntoView(entry.Target); } catch { }
+                try { entry.Target.Focus(); } catch { }
+                FlashHighlightControl(entry.Target);
+            }
+            _lblFooterMsg.ForeColor = UiTheme.Primary;
+            _lblFooterMsg.Text = "🔍 已定位到：" + entry.Title;
+        }
+
+        void FlashHighlightControl(Control ctl)
+        {
+            if (ctl == null || ctl.IsDisposed) return;
+            Color origBg = ctl.BackColor;
+            try { ctl.BackColor = UiTheme.WarningSoft; } catch { return; }
+            var t = new System.Windows.Forms.Timer { Interval = 1100 };
+            t.Tick += (s, e) =>
+            {
+                t.Stop();
+                t.Dispose();
+                if (!ctl.IsDisposed) { try { ctl.BackColor = origBg; } catch { } }
             };
-
-            _btnTest = UiTheme.CreateButton("🔗 测试连接", 12, 502, 114, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
-            _btnTest.Click += OnTestCloudClick;
-
-            _btnImportEnc = UiTheme.CreateButton("📥 导入 config.enc", 132, 502, 136, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
-            _btnImportEnc.Click += OnImportEncClick;
-
-            _btnExportEnc = UiTheme.CreateButton("🔐 导出 config.enc", 274, 502, 136, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
-            _btnExportEnc.Click += OnExportEncClick;
-
-            var btnCancel = UiTheme.CreateButton("取消", 490, 502, 86, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
-            btnCancel.DialogResult = DialogResult.Cancel;
-
-            _btnSave = UiTheme.CreateButton("💾 保存并应用", 584, 502, 104, 34, UiTheme.Primary, Color.White, true);
-            _btnSave.Click += OnSaveClick;
-
-            Controls.AddRange(new Control[] { tabs, _lblFooterMsg, _btnTest, _btnImportEnc, _btnExportEnc, btnCancel, _btnSave });
+            t.Start();
         }
 
         void BuildModulesTab(TabPage tab)
         {
-            var card1 = new Panel { Location = new Point(8, 8), Size = new Size(592, 232), BackColor = UiTheme.CardBg };
+            var card1 = new Panel { Location = new Point(8, 8), Size = new Size(714, 236), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = UiTheme.CardBg };
             card1.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, card1.ClientRectangle, UiTheme.CardBorder, 6);
+            card1.Resize += (s, e) => card1.Invalidate();
 
-            var lblH1 = new Label { Location = new Point(14, 10), Size = new Size(560, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Primary, Text = "右键级联菜单模块开关（保存时自动刷新 HKCU 右键菜单）" };
-            _chkModFastCopy   = new CheckBox { Location = new Point(16, 38), Size = new Size(554, 24), Text = "⚡ 本地极速复制 / 移动（FastCopy 多线程引擎 + 历史撤销）", Checked = _editing.Settings.EnableFastCopy };
-            _chkLocalFgWindow = new CheckBox { Location = new Point(36, 64), Size = new Size(534, 22), ForeColor = UiTheme.Teal, Text = "复制 / 移动时弹出独立紧凑进度窗（类似原版 FastCopy；取消则直接后台静默排队）", Checked = _editing.LocalUseFgWindow };
-            _chkModAltare     = new CheckBox { Location = new Point(16, 90), Size = new Size(554, 24), Text = "☁ 云端对象存储分享（支持 Altare / 甲骨文云 / R2 / 通用 S3 + FFmpeg 压缩）", Checked = _editing.Settings.EnableAltare };
-            _chkModUnlocker   = new CheckBox { Location = new Point(16, 116), Size = new Size(554, 24), Text = "🔓 文件占用检测与解锁（Unlocker · Restart Manager 零驱动）", Checked = _editing.Settings.EnableUnlocker };
-            _chkModQuick      = new CheckBox { Location = new Point(16, 142), Size = new Size(554, 24), Text = "📋 实用快捷与整理（路径 / 哈希 / 解散文件夹 / 归档整理 / 筛最新 / 目录清单 / AI打包 / 图片混淆）", Checked = _editing.Settings.EnableQuickTools };
-            _chkTopCopyPath   = new CheckBox { Location = new Point(16, 168), Size = new Size(554, 24), ForeColor = UiTheme.Primary, Text = "📌 顶层右键紧邻「右键菜单工具箱」单独显示「复制路径」（更多外置项见「📌 外置右键」页）", Checked = _editing.EnableTopCopyPath };
+            var lblH1 = new Label { Location = new Point(14, 10), Size = new Size(680, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Primary, Text = "右键级联菜单模块开关（保存时自动刷新 HKCU 右键菜单）" };
+            _chkModFastCopy   = new CheckBox { Location = new Point(16, 38), Size = new Size(680, 24), Text = "⚡ 本地极速复制 / 移动（FastCopy 多线程引擎 + 历史撤销）", Checked = _editing.Settings.EnableFastCopy };
+            _chkLocalFgWindow = new CheckBox { Location = new Point(36, 64), Size = new Size(660, 22), ForeColor = UiTheme.Teal, Text = "复制 / 移动时弹出独立紧凑进度窗（类似原版 FastCopy；取消则直接后台静默排队）", Checked = _editing.LocalUseFgWindow };
+            _chkModAltare     = new CheckBox { Location = new Point(16, 90), Size = new Size(680, 24), Text = "☁ 云端对象存储分享（支持 Altare / 甲骨文云 / R2 / 通用 S3 + FFmpeg 压缩）", Checked = _editing.Settings.EnableAltare };
+            _chkModUnlocker   = new CheckBox { Location = new Point(16, 116), Size = new Size(680, 24), Text = "🔓 文件占用检测与解锁（Unlocker · Restart Manager 零驱动）", Checked = _editing.Settings.EnableUnlocker };
+            _chkModQuick      = new CheckBox { Location = new Point(16, 142), Size = new Size(680, 24), Text = "📋 实用快捷与整理（路径 / 哈希 / 解散文件夹 / 归档整理 / 筛最新 / 目录清单 / AI打包 / 图片混淆）", Checked = _editing.Settings.EnableQuickTools };
+            _chkTopCopyPath   = new CheckBox { Location = new Point(16, 168), Size = new Size(680, 24), ForeColor = UiTheme.Primary, Text = "📌 顶层右键紧邻「右键菜单工具箱」单独显示「复制路径」（更多外置项见「📌 外置右键」页）", Checked = _editing.EnableTopCopyPath };
             _chkTopCopyPath.CheckedChanged += (s, e) => SyncTopCopyPathFromModuleTab();
-            var lblNote1      = new Label { Location = new Point(16, 198), Size = new Size(560, 20), Font = UiTheme.FontRegular(8.1F), ForeColor = UiTheme.TextSub, Text = "未启用的模块会自动从右键菜单和控制中心隐藏；普通偏好与云端密钥分层隔离保存。" };
+            var lblNote1      = new Label { Location = new Point(16, 198), Size = new Size(680, 20), Font = UiTheme.FontRegular(8.1F), ForeColor = UiTheme.TextSub, Text = "未启用的模块会自动从右键菜单和控制中心隐藏；普通偏好与云端密钥分层隔离保存。" };
             card1.Controls.AddRange(new Control[] { lblH1, _chkModFastCopy, _chkLocalFgWindow, _chkModAltare, _chkModUnlocker, _chkModQuick, _chkTopCopyPath, lblNote1 });
 
-            var card2 = new Panel { Location = new Point(8, 246), Size = new Size(592, 134), BackColor = UiTheme.CardBg };
+            var card2 = new Panel { Location = new Point(8, 252), Size = new Size(714, 142), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = UiTheme.CardBg };
             card2.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, card2.ClientRectangle, UiTheme.CardBorder, 6);
+            card2.Resize += (s, e) => card2.Invalidate();
 
-            var lblH2 = new Label { Location = new Point(14, 10), Size = new Size(410, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Teal, Text = "单托盘守护、剪贴板自动断环与旧版清理" };
-            var btnCleanLegacy = UiTheme.CreateButton("🧹 卸载旧版 FastCopy", 428, 7, 152, 26, UiTheme.WarningSoft, UiTheme.Warning, true);
+            var lblH2 = new Label { Location = new Point(14, 10), Size = new Size(520, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Teal, Text = "单托盘守护、剪贴板自动断环与旧版清理" };
+            var btnCleanLegacy = UiTheme.CreateButton("🧹 卸载旧版 FastCopy", 548, 7, 152, 26, UiTheme.WarningSoft, UiTheme.Warning, true);
+            btnCleanLegacy.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnCleanLegacy.Click += (s, e) =>
             {
                 if (!LegacyFastCopyCleaner.IsInstalled())
@@ -434,13 +674,14 @@ namespace ContextToolbox
 
         void BuildTopMenuTab(TabPage tab)
         {
-            var card = new Panel { Location = new Point(8, 8), Size = new Size(592, 372), BackColor = UiTheme.CardBg };
+            var card = new Panel { Location = new Point(8, 8), Size = new Size(714, 412), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = UiTheme.CardBg };
             card.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, card.ClientRectangle, UiTheme.CardBorder, 6);
+            card.Resize += (s, e) => card.Invalidate();
 
             var lblH = new Label
             {
                 Location = new Point(14, 10),
-                Size = new Size(564, 22),
+                Size = new Size(684, 22),
                 Font = UiTheme.FontBold(9.6F),
                 ForeColor = UiTheme.Primary,
                 Text = "📌 自定义外置顶层右键菜单（勾选的功能将紧邻排在「右键菜单工具箱 >」正下方）"
@@ -449,7 +690,8 @@ namespace ContextToolbox
             _lvTopMenu = new DoubleBufferedListView
             {
                 Location = new Point(14, 38),
-                Size = new Size(456, 228),
+                Size = new Size(578, 256),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 View = View.Details,
                 CheckBoxes = true,
                 FullRowSelect = true,
@@ -460,22 +702,26 @@ namespace ContextToolbox
                 BorderStyle = BorderStyle.FixedSingle
             };
             _lvTopMenu.Columns.Add("顺序", 56, HorizontalAlignment.Center);
-            _lvTopMenu.Columns.Add("内置功能", 136, HorizontalAlignment.Left);
-            _lvTopMenu.Columns.Add("外置显示文案", 128, HorizontalAlignment.Left);
-            _lvTopMenu.Columns.Add("适用位置", 114, HorizontalAlignment.Left);
+            _lvTopMenu.Columns.Add("内置功能", 180, HorizontalAlignment.Left);
+            _lvTopMenu.Columns.Add("外置显示文案", 180, HorizontalAlignment.Left);
+            _lvTopMenu.Columns.Add("适用位置", 136, HorizontalAlignment.Left);
             _lvTopMenu.ItemChecked += OnTopMenuItemChecked;
             _lvTopMenu.DoubleClick += (s, e) => OnRenameTopMenuClick();
 
-            var btnUp = UiTheme.CreateButton("▲ 上移", 480, 38, 98, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            var btnUp = UiTheme.CreateButton("▲ 上移", 602, 38, 98, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnUp.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnUp.Click += (s, e) => MoveTopMenuItem(-1);
 
-            var btnDown = UiTheme.CreateButton("▼ 下移", 480, 74, 98, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            var btnDown = UiTheme.CreateButton("▼ 下移", 602, 74, 98, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnDown.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnDown.Click += (s, e) => MoveTopMenuItem(1);
 
-            var btnRename = UiTheme.CreateButton("✏ 改显示名", 480, 118, 98, 30, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            var btnRename = UiTheme.CreateButton("✏ 改显示名", 602, 118, 98, 30, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            btnRename.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnRename.Click += (s, e) => OnRenameTopMenuClick();
 
-            var btnReset = UiTheme.CreateButton("↺ 恢复默认", 480, 236, 98, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            var btnReset = UiTheme.CreateButton("↺ 恢复默认", 602, 264, 98, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnReset.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnReset.Click += (s, e) =>
             {
                 _topMenuDraft.Clear();
@@ -486,16 +732,17 @@ namespace ContextToolbox
 
             var lblPrevTitle = new Label
             {
-                Location = new Point(14, 274),
-                Size = new Size(190, 18),
+                Location = new Point(14, 304),
+                Size = new Size(220, 18),
                 Font = UiTheme.FontBold(8.4F),
                 ForeColor = UiTheme.TextSub,
                 Text = "右键菜单效果预览（紧邻排列）："
             };
             _lblTopMenuPreview = new Label
             {
-                Location = new Point(14, 294),
-                Size = new Size(564, 68),
+                Location = new Point(14, 326),
+                Size = new Size(686, 72),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 BackColor = Color.FromArgb(248, 250, 252),
                 BorderStyle = BorderStyle.FixedSingle,
                 Padding = new Padding(8, 6, 8, 6),
@@ -692,10 +939,11 @@ namespace ContextToolbox
 
         void BuildHotkeysTab(TabPage tab)
         {
-            var card = new Panel { Location = new Point(8, 8), Size = new Size(576, 372), BackColor = UiTheme.CardBg };
+            var card = new Panel { Location = new Point(8, 8), Size = new Size(714, 380), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = UiTheme.CardBg };
             card.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, card.ClientRectangle, UiTheme.CardBorder, 6);
+            card.Resize += (s, e) => card.Invalidate();
 
-            var lblH = new Label { Location = new Point(14, 10), Size = new Size(548, 20), Font = UiTheme.FontBold(9.5F), ForeColor = UiTheme.Primary, Text = "⌨ 全局快捷键配置（支持 F1~F12 单键如 F10，或 Ctrl / Alt / Shift 组合键）" };
+            var lblH = new Label { Location = new Point(14, 10), Size = new Size(680, 20), Font = UiTheme.FontBold(9.5F), ForeColor = UiTheme.Primary, Text = "⌨ 全局快捷键配置（支持 F1~F12 单键如 F10，或 Ctrl / Alt / Shift 组合键）" };
             card.Controls.Add(lblH);
 
             string[] keys   = { "open_center", "copy", "cut", "paste", "undo", "unlock", "shred" };
@@ -714,13 +962,14 @@ namespace ContextToolbox
                 int y = 38 + i * 34;
                 string k = keys[i];
                 Color col = i == 0 ? UiTheme.Primary : (i >= 5 ? UiTheme.Danger : UiTheme.TextMain);
-                var lbl = new Label { Location = new Point(16, y + 3), Size = new Size(206, 20), Text = labels[i], ForeColor = col, Font = (i == 0 ? UiTheme.FontBold(8.8F) : UiTheme.FontRegular(8.8F)) };
-                var tb = new TextBox { Location = new Point(226, y), Size = new Size(232, 23), ReadOnly = true, Tag = k, Text = _hkDraft[k].Display(), BackColor = Color.FromArgb(249, 250, 252) };
+                var lbl = new Label { Location = new Point(16, y + 3), Size = new Size(210, 20), Text = labels[i], ForeColor = col, Font = (i == 0 ? UiTheme.FontBold(8.8F) : UiTheme.FontRegular(8.8F)) };
+                var tb = new TextBox { Location = new Point(232, y), Size = new Size(364, 23), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, ReadOnly = true, Tag = k, Text = _hkDraft[k].Display(), BackColor = Color.FromArgb(249, 250, 252) };
                 tb.GotFocus += (s, e) => { ((TextBox)s).Text = "请按下 F1~F12 或组合键…"; };
                 tb.LostFocus += (s, e) => { var b = (TextBox)s; b.Text = _hkDraft[(string)b.Tag].Display(); };
                 tb.KeyDown += OnHotkeyKeyDown;
 
-                var btnClr = UiTheme.CreateButton("清除", 466, y - 1, 88, 25, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+                var btnClr = UiTheme.CreateButton("清除", 606, y - 1, 90, 25, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+                btnClr.Anchor = AnchorStyles.Top | AnchorStyles.Right;
                 btnClr.Click += (s, e) => { _hkDraft[k] = HotkeyBinding.Make(0, 0); _hkBoxes[k].Text = _hkDraft[k].Display(); };
 
                 _hkBoxes[k] = tb;
@@ -730,7 +979,7 @@ namespace ContextToolbox
             _chkExplorerCtrlTakeover = new CheckBox
             {
                 Location = new Point(16, 282),
-                Size = new Size(548, 22),
+                Size = new Size(680, 22),
                 Font = UiTheme.FontBold(8.6F),
                 ForeColor = UiTheme.Teal,
                 Checked = _editing.Settings.EnableExplorerCtrlTakeover,
@@ -753,7 +1002,8 @@ namespace ContextToolbox
             var lblTip = new Label
             {
                 Location = new Point(166, 314),
-                Size = new Size(394, 38),
+                Size = new Size(530, 42),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 Font = UiTheme.FontRegular(8.0F),
                 ForeColor = UiTheme.TextSub,
                 Text = "提示：单键支持 F1~F12（如默认 F10 一键呼出控制中心）、Pause、ScrollLock；普通字母数字键需搭配 Ctrl/Alt/Shift 以免影响打字。"
@@ -806,13 +1056,15 @@ namespace ContextToolbox
 
         void BuildCloudTab(TabPage tab)
         {
-            var card = new Panel { Location = new Point(8, 8), Size = new Size(592, 372), BackColor = UiTheme.CardBg };
+            var card = new Panel { Location = new Point(8, 8), Size = new Size(714, 434), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = UiTheme.CardBg };
             card.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, card.ClientRectangle, UiTheme.CardBorder, 6);
+            card.Resize += (s, e) => card.Invalidate();
 
-            var lblH = new Label { Location = new Point(14, 10), Size = new Size(560, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Primary, Text = "☁ 通用 S3 对象存储凭证（支持 Altare U3 / 甲骨文云 / R2 / AWS / MinIO）" };
+            var lblH = new Label { Location = new Point(14, 10), Size = new Size(684, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Primary, Text = "☁ 云分享 S3 对象存储桶（用于右键上传视频/文件生成分享链接 · 支持多服务商独立档案）" };
+            var lblScopeNote = new Label { Location = new Point(14, 32), Size = new Size(684, 18), Font = UiTheme.FontRegular(8.1F), ForeColor = UiTheme.TextSub, Text = "区分说明：本页用于云端文件外链分享；配置加密云同步与 WebDAV / Google Drive / OneDrive 账号请在「🔑 配置同步与账号」页配置。" };
 
-            var lblPro = new Label { Location = new Point(14, 38), Size = new Size(116, 22), Text = "云服务商预设:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _cboProvider = new ComboBox { Location = new Point(134, 36), Size = new Size(440, 24), DropDownStyle = ComboBoxStyle.DropDownList };
+            var lblPro = new Label { Location = new Point(14, 58), Size = new Size(116, 22), Text = "云服务商预设:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _cboProvider = new ComboBox { Location = new Point(134, 56), Size = new Size(560, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, DropDownStyle = ComboBoxStyle.DropDownList };
             _suppressProviderChange = true;
             int proIdx = 0;
             for (int i = 0; i < CloudProviders.Presets.Length; i++)
@@ -824,25 +1076,26 @@ namespace ContextToolbox
             _suppressProviderChange = false;
             _cboProvider.SelectedIndexChanged += OnProviderPresetChanged;
 
-            AddRow(card, "桶名 (Bucket):", 68, out _txtBucket, _editing.Bucket);
-            AddRow(card, "Access Key ID:", 98, out _txtAccessKey, _editing.AccessKey);
+            AddRow(card, "桶名 (Bucket):", 88, out _txtBucket, _editing.Bucket);
+            AddRow(card, "Access Key ID:", 118, out _txtAccessKey, _editing.AccessKey);
 
-            var lblSk = new Label { Location = new Point(14, 130), Size = new Size(116, 22), Text = "Secret Key:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _txtSecretKey = new TextBox { Location = new Point(134, 128), Size = new Size(368, 24), UseSystemPasswordChar = true, Text = _editing.SecretKey ?? "" };
-            _chkShowSecret = new CheckBox { Location = new Point(510, 130), Size = new Size(66, 20), Text = "显示", ForeColor = UiTheme.TextSub };
+            var lblSk = new Label { Location = new Point(14, 150), Size = new Size(116, 22), Text = "Secret Key:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _txtSecretKey = new TextBox { Location = new Point(134, 148), Size = new Size(488, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, UseSystemPasswordChar = true, Text = _editing.SecretKey ?? "" };
+            _chkShowSecret = new CheckBox { Location = new Point(630, 150), Size = new Size(66, 20), Anchor = AnchorStyles.Top | AnchorStyles.Right, Text = "显示", ForeColor = UiTheme.TextSub };
             _chkShowSecret.CheckedChanged += (s, e) => _txtSecretKey.UseSystemPasswordChar = !_chkShowSecret.Checked;
             card.Controls.AddRange(new Control[] { lblSk, _txtSecretKey, _chkShowSecret });
 
-            AddRow(card, "Endpoint 地址:", 158, out _txtEndpoint, _editing.Endpoint);
+            AddRow(card, "Endpoint 地址:", 178, out _txtEndpoint, _editing.Endpoint);
 
-            var lblReg = new Label { Location = new Point(14, 190), Size = new Size(116, 22), Text = "Region:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _txtRegion = new TextBox { Location = new Point(134, 188), Size = new Size(110, 24), Text = _editing.Region ?? "auto" };
+            // 拆分为两行宽松布局，避免 Region / 配额 / 保留天数挤在一行
+            var lblReg = new Label { Location = new Point(14, 210), Size = new Size(116, 22), Text = "Region 区域:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _txtRegion = new TextBox { Location = new Point(134, 208), Size = new Size(180, 24), Text = _editing.Region ?? "auto" };
 
-            var lblQuota = new Label { Location = new Point(252, 190), Size = new Size(88, 22), Text = "配额(GB,0无):", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _numQuotaGb = new NumericUpDown { Location = new Point(342, 188), Size = new Size(64, 24), Minimum = 0, Maximum = 100000, DecimalPlaces = 0, Value = Math.Max(0, Math.Min(100000, (decimal)_editing.CloudQuotaGb)) };
+            var lblQuota = new Label { Location = new Point(332, 210), Size = new Size(122, 22), Text = "空间配额(GB,0无):", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _numQuotaGb = new NumericUpDown { Location = new Point(458, 208), Size = new Size(92, 24), Minimum = 0, Maximum = 100000, DecimalPlaces = 0, Value = Math.Max(0, Math.Min(100000, (decimal)_editing.CloudQuotaGb)) };
 
-            var lblDays = new Label { Location = new Point(414, 190), Size = new Size(64, 22), Text = "默认保留:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _cboDefaultDays = new ComboBox { Location = new Point(478, 188), Size = new Size(96, 24), DropDownStyle = ComboBoxStyle.DropDownList };
+            var lblDays = new Label { Location = new Point(14, 242), Size = new Size(116, 22), Text = "默认保留天数:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _cboDefaultDays = new ComboBox { Location = new Point(134, 240), Size = new Size(120, 24), DropDownStyle = ComboBoxStyle.DropDownList };
             _cboDefaultDays.Items.AddRange(new object[] { "1 天", "3 天", "7 天", "30 天", "永久保留" });
             switch (_editing.DefaultDays)
             {
@@ -855,15 +1108,16 @@ namespace ContextToolbox
 
             _chkPathStyle = new CheckBox
             {
-                Location = new Point(134, 218),
-                Size = new Size(440, 22),
+                Location = new Point(268, 242),
+                Size = new Size(428, 22),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 ForeColor = UiTheme.TextMain,
-                Text = "使用 Path-Style 寻址（Altare / 甲骨文云 / R2 / MinIO 勾选；AWS / OSS 取消）",
+                Text = "Path-Style 寻址（Altare / 甲骨文 / R2 / MinIO 勾；AWS/OSS 取消）",
                 Checked = _editing.CloudPathStyle
             };
 
-            var lblMode = new Label { Location = new Point(14, 248), Size = new Size(116, 22), Text = "分享链接样式:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _cboShortMode = new ComboBox { Location = new Point(134, 246), Size = new Size(440, 24), DropDownStyle = ComboBoxStyle.DropDownList };
+            var lblMode = new Label { Location = new Point(14, 274), Size = new Size(116, 22), Text = "分享链接样式:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _cboShortMode = new ComboBox { Location = new Point(134, 272), Size = new Size(560, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, DropDownStyle = ComboBoxStyle.DropDownList };
             _cboShortMode.Items.AddRange(new object[]
             {
                 "原生 S3 预签名链接（国内 5G / 微信直连最稳 · 最长 7 天）",
@@ -875,23 +1129,33 @@ namespace ContextToolbox
             else _cboShortMode.SelectedIndex = 0;
             _cboShortMode.SelectedIndexChanged += (s, e) => UpdateWorkerFields();
 
-            var lblW = new Label { Location = new Point(14, 278), Size = new Size(116, 22), Text = "Worker 域名:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _txtWorkerUrl = new TextBox { Location = new Point(134, 276), Size = new Size(298, 24), Text = _editing.WorkerBaseUrl ?? "" };
-            _chkWorkerRaw = new CheckBox { Location = new Point(440, 278), Size = new Size(134, 20), Text = "直出流 (/raw/)", ForeColor = UiTheme.TextSub, Checked = _editing.WorkerRawMode };
+            var lblW = new Label { Location = new Point(14, 306), Size = new Size(116, 22), Text = "Worker 域名:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _txtWorkerUrl = new TextBox { Location = new Point(134, 304), Size = new Size(416, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Text = _editing.WorkerBaseUrl ?? "" };
+            _chkWorkerRaw = new CheckBox { Location = new Point(560, 306), Size = new Size(134, 20), Anchor = AnchorStyles.Top | AnchorStyles.Right, Text = "直出流 (/raw/)", ForeColor = UiTheme.TextSub, Checked = _editing.WorkerRawMode };
 
             _lblProviderTip = new Label
             {
-                Location = new Point(14, 308),
-                Size = new Size(562, 54),
-                Font = UiTheme.FontRegular(8.0F),
+                Location = new Point(14, 338),
+                Size = new Size(680, 56),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Font = UiTheme.FontRegular(8.1F),
                 ForeColor = UiTheme.TextSub,
                 Text = CloudProviders.Presets[proIdx].Tip + "\n密钥保存：" + AppPaths.GetPreferredSecretPath()
             };
 
+            var lnkEnc = new LinkLabel
+            {
+                Location = new Point(14, 400),
+                Size = new Size(680, 20),
+                Font = UiTheme.FontRegular(8.3F),
+                Text = "🔐 需要导入 / 导出多云商 S3 加密密钥包 (config.enc)？点击直达「🔑 配置同步与账号」页"
+            };
+            lnkEnc.LinkClicked += (s, e) => { if (_tabs != null && _tabs.TabPages.Count > 5) _tabs.SelectedIndex = 5; };
+
             card.Controls.AddRange(new Control[]
             {
-                lblH, lblPro, _cboProvider, lblReg, _txtRegion, lblQuota, _numQuotaGb, lblDays, _cboDefaultDays,
-                _chkPathStyle, lblMode, _cboShortMode, lblW, _txtWorkerUrl, _chkWorkerRaw, _lblProviderTip
+                lblH, lblScopeNote, lblPro, _cboProvider, lblReg, _txtRegion, lblQuota, _numQuotaGb, lblDays, _cboDefaultDays,
+                _chkPathStyle, lblMode, _cboShortMode, lblW, _txtWorkerUrl, _chkWorkerRaw, _lblProviderTip, lnkEnc
             });
             tab.Controls.Add(card);
         }
@@ -981,21 +1245,24 @@ namespace ContextToolbox
 
         void BuildFfmpegNetTab(TabPage tab)
         {
-            var cardFf = new Panel { Location = new Point(8, 8), Size = new Size(636, 178), BackColor = UiTheme.CardBg };
+            var cardFf = new Panel { Location = new Point(8, 8), Size = new Size(714, 178), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = UiTheme.CardBg };
             cardFf.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, cardFf.ClientRectangle, UiTheme.CardBorder, 6);
+            cardFf.Resize += (s, e) => cardFf.Invalidate();
 
-            var lblH = new Label { Location = new Point(14, 10), Size = new Size(600, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Purple, Text = "🎬 FFmpeg 视频压缩配置" };
+            var lblH = new Label { Location = new Point(14, 10), Size = new Size(680, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Purple, Text = "🎬 FFmpeg 视频压缩配置" };
             var lblP = new Label { Location = new Point(14, 42), Size = new Size(116, 22), Text = "ffmpeg.exe 路径:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _txtFfmpegPath = new TextBox { Location = new Point(134, 40), Size = new Size(280, 24), Text = _editing.FfmpegPath ?? "" };
+            _txtFfmpegPath = new TextBox { Location = new Point(134, 40), Size = new Size(418, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Text = _editing.FfmpegPath ?? "" };
             _txtFfmpegPath.TextChanged += (s, e) => UpdateFfmpegHint();
 
-            var btnBrowse = UiTheme.CreateButton("浏览...", 420, 39, 64, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            var btnBrowse = UiTheme.CreateButton("浏览...", 560, 39, 64, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnBrowse.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnBrowse.Click += (s, e) =>
             {
                 using (var ofd = new OpenFileDialog { Title = "选择 ffmpeg.exe", Filter = "ffmpeg.exe|ffmpeg.exe|*.exe|*.exe" })
                     if (ofd.ShowDialog(this) == DialogResult.OK) _txtFfmpegPath.Text = ofd.FileName;
             };
-            var btnAuto = UiTheme.CreateButton("自动找", 490, 39, 64, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            var btnAuto = UiTheme.CreateButton("自动找", 630, 39, 64, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnAuto.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnAuto.Click += (s, e) =>
             {
                 string f = FfmpegCompressor.FindFfmpeg("");
@@ -1003,10 +1270,10 @@ namespace ContextToolbox
                 else ModernDialog.Show(this, "未找到 FFmpeg", "未在常见路径找到 ffmpeg.exe，可运行：\nwinget install Gyan.FFmpeg", ModernDialogType.Info, "winget install Gyan.FFmpeg");
             };
 
-            _lblFfmpegState = new Label { Location = new Point(134, 68), Size = new Size(420, 18), Font = UiTheme.FontRegular(8.1F) };
+            _lblFfmpegState = new Label { Location = new Point(134, 68), Size = new Size(560, 18), Font = UiTheme.FontRegular(8.1F) };
             _chkFfmpegDefault = new CheckBox { Location = new Point(14, 98), Size = new Size(230, 22), Text = "默认勾选「FFmpeg 压缩后上传」", Checked = _editing.FfmpegDefaultEnabled };
             var lblPre = new Label { Location = new Point(252, 100), Size = new Size(68, 20), Text = "默认预设:", ForeColor = UiTheme.TextSub };
-            _cboFfmpegPreset = new ComboBox { Location = new Point(324, 97), Size = new Size(230, 24), DropDownStyle = ComboBoxStyle.DropDownList };
+            _cboFfmpegPreset = new ComboBox { Location = new Point(324, 97), Size = new Size(370, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, DropDownStyle = ComboBoxStyle.DropDownList };
             int ps = 0;
             for (int i = 0; i < FfmpegCompressor.Presets.Length; i++)
             {
@@ -1015,18 +1282,19 @@ namespace ContextToolbox
             }
             _cboFfmpegPreset.SelectedIndex = ps;
 
-            var lnkWinget = new LinkLabel { Location = new Point(14, 140), Size = new Size(540, 20), Font = UiTheme.FontRegular(8.2F), Text = "没有 FFmpeg？点击复制一键安装命令：winget install Gyan.FFmpeg" };
+            var lnkWinget = new LinkLabel { Location = new Point(14, 140), Size = new Size(660, 20), Font = UiTheme.FontRegular(8.2F), Text = "没有 FFmpeg？点击复制一键安装命令：winget install Gyan.FFmpeg" };
             lnkWinget.LinkClicked += (s, e) => { if (UiTheme.CopyTextSafe("winget install Gyan.FFmpeg")) lnkWinget.Text = "✔ 已复制命令：winget install Gyan.FFmpeg"; };
 
             cardFf.Controls.AddRange(new Control[] { lblH, lblP, _txtFfmpegPath, btnBrowse, btnAuto, _lblFfmpegState, _chkFfmpegDefault, lblPre, _cboFfmpegPreset, lnkWinget });
 
-            var cardNet = new Panel { Location = new Point(8, 194), Size = new Size(636, 118), BackColor = UiTheme.CardBg };
+            var cardNet = new Panel { Location = new Point(8, 194), Size = new Size(714, 118), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = UiTheme.CardBg };
             cardNet.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, cardNet.ClientRectangle, UiTheme.CardBorder, 6);
+            cardNet.Resize += (s, e) => cardNet.Invalidate();
 
-            var lblNH = new Label { Location = new Point(14, 10), Size = new Size(600, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Success, Text = "🌐 云端上传网络与并发设置" };
-            _chkBypassProxy = new CheckBox { Location = new Point(16, 40), Size = new Size(600, 24), Text = "强制直连云端 S3（忽略 Windows 系统代理，适合对比直连与代理速度）", Checked = _editing.BypassSystemProxy };
+            var lblNH = new Label { Location = new Point(14, 10), Size = new Size(680, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Success, Text = "🌐 云端上传网络与并发设置" };
+            _chkBypassProxy = new CheckBox { Location = new Point(16, 40), Size = new Size(680, 24), Text = "强制直连云端 S3（忽略 Windows 系统代理，适合对比直连与代理速度）", Checked = _editing.BypassSystemProxy };
             var lblPar = new Label { Location = new Point(16, 74), Size = new Size(106, 22), Text = "分片并发线程数:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _cboParallel = new ComboBox { Location = new Point(126, 72), Size = new Size(180, 24), DropDownStyle = ComboBoxStyle.DropDownList };
+            _cboParallel = new ComboBox { Location = new Point(126, 72), Size = new Size(210, 24), DropDownStyle = ComboBoxStyle.DropDownList };
             _cboParallel.Items.AddRange(new object[] { "4 线程（均衡）", "6 线程（跨境加速）", "8 线程（高并发）" });
             if (_editing.ParallelParts >= 8) _cboParallel.SelectedIndex = 2;
             else if (_editing.ParallelParts >= 6) _cboParallel.SelectedIndex = 1;
@@ -1034,15 +1302,17 @@ namespace ContextToolbox
 
             cardNet.Controls.AddRange(new Control[] { lblNH, _chkBypassProxy, lblPar, _cboParallel });
 
-            var cardUpd = new Panel { Location = new Point(8, 320), Size = new Size(636, 86), BackColor = UiTheme.CardBg };
+            var cardUpd = new Panel { Location = new Point(8, 320), Size = new Size(714, 88), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = UiTheme.CardBg };
             cardUpd.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, cardUpd.ClientRectangle, UiTheme.CardBorder, 6);
+            cardUpd.Resize += (s, e) => cardUpd.Invalidate();
             var lblUH = new Label
             {
-                Location = new Point(14, 10), Size = new Size(460, 22),
+                Location = new Point(14, 10), Size = new Size(520, 22),
                 Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Primary,
                 Text = string.Format("🔄 软件版本与 GitHub 自动更新（当前 v{0}）", AppVersionInfo.Version)
             };
-            var btnCheckNow = UiTheme.CreateButton("🔄 立即检查更新", 494, 8, 126, 28, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            var btnCheckNow = UiTheme.CreateButton("🔄 立即检查更新", 572, 8, 126, 28, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            btnCheckNow.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnCheckNow.Click += (s, e) =>
             {
                 btnCheckNow.Enabled = false;
@@ -1054,7 +1324,7 @@ namespace ContextToolbox
             };
             _chkAutoUpdate = new CheckBox
             {
-                Location = new Point(16, 44), Size = new Size(600, 24),
+                Location = new Point(16, 44), Size = new Size(680, 24),
                 Text = string.Format("启动控制中心时每日静默检查 {0}/{1} 新版本（校验 SHA-256，保留全部配置）",
                     AppVersionInfo.RepoOwner, AppVersionInfo.RepoName),
                 Checked = !_editing.Settings.AutoCheckUpdates.HasValue || _editing.Settings.AutoCheckUpdates.Value
@@ -1066,7 +1336,7 @@ namespace ContextToolbox
         void AddRow(Panel parent, string label, int y, out TextBox txt, string val)
         {
             var lbl = new Label { Location = new Point(14, y + 2), Size = new Size(116, 22), Text = label, ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            txt = new TextBox { Location = new Point(134, y), Size = new Size(440, 24), Text = val ?? "" };
+            txt = new TextBox { Location = new Point(134, y), Size = new Size(560, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Text = val ?? "" };
             parent.Controls.AddRange(new Control[] { lbl, txt });
         }
 
@@ -1156,6 +1426,21 @@ namespace ContextToolbox
 
         void OnTestCloudClick(object sender, EventArgs e)
         {
+            // 若当前处于第 6 个页签「🔑 账号与云同步」，直接测试该页当前选中的同步渠道（WebDAV / Google Drive / OneDrive / S3 等）
+            if (_tabs != null && _tabs.SelectedIndex == 5 && _cloudSync != null)
+            {
+                _btnTest.Enabled = false;
+                _lblFooterMsg.ForeColor = UiTheme.Primary;
+                _lblFooterMsg.Text = "正在测试当前选中的账号/云同步渠道...";
+                _cloudSync.RunTestCurrentChannel((ok, msg) =>
+                {
+                    _btnTest.Enabled = true;
+                    _lblFooterMsg.ForeColor = ok ? UiTheme.Success : UiTheme.Danger;
+                    _lblFooterMsg.Text = ok ? ("✔ " + msg) : ("❌ 连接失败：" + FormatUtil.Ellipsis(msg, 78));
+                });
+                return;
+            }
+
             var cfg = CollectConfig();
             if (!cfg.HasCloudCredentials()) { _lblFooterMsg.ForeColor = UiTheme.Danger; _lblFooterMsg.Text = "请先在「云端存储(S3)」页填写 Bucket / AK / SK。"; return; }
             _btnTest.Enabled = false;
@@ -1248,10 +1533,61 @@ namespace ContextToolbox
 
         void BuildAccountSyncTab(TabPage page)
         {
+            // 把「离线密钥包导入/导出 (config.enc)」从拥挤的底栏收口到此页底部卡片
+            var encCard = new Panel
+            {
+                Dock = DockStyle.Top,
+                Size = new Size(714, 84),
+                BackColor = UiTheme.CardBg,
+                Padding = new Padding(10, 8, 10, 8)
+            };
+            encCard.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, encCard.ClientRectangle, UiTheme.CardBorder, 6);
+            encCard.Resize += (s, e) => encCard.Invalidate();
+
+            var lblEncH = new Label
+            {
+                Location = new Point(14, 10),
+                Size = new Size(390, 20),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Font = UiTheme.FontBold(9.2F),
+                ForeColor = UiTheme.Teal,
+                Text = "🔐 离线 S3 多云商密钥包（config.enc · 换机离线迁移）"
+            };
+            var lblEncSub = new Label
+            {
+                Location = new Point(14, 34),
+                Size = new Size(388, 36),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Font = UiTheme.FontRegular(8.1F),
+                ForeColor = UiTheme.TextSub,
+                Text = "仅导入/导出「☁ 云分享(S3)」的多服务商密钥档案（Altare / R2 / 甲骨文等），采用 PBKDF2 口令加密。"
+            };
+
+            _btnImportEnc = UiTheme.CreateButton("📥 导入 config.enc", 412, 24, 138, 34, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            _btnImportEnc.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnImportEnc.Click += OnImportEncClick;
+
+            _btnExportEnc = UiTheme.CreateButton("🔐 导出 config.enc", 558, 24, 138, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnExportEnc.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnExportEnc.Click += OnExportEncClick;
+
+            encCard.Controls.AddRange(new Control[] { lblEncH, lblEncSub, _btnImportEnc, _btnExportEnc });
+
+            var spacer = new Panel { Dock = DockStyle.Top, Height = 10, BackColor = UiTheme.Bg };
+
             _cloudSync = new CloudSyncControl(() => CollectConfig(), ReloadAfterCloudRestore, false)
             {
-                Dock = DockStyle.Fill
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(6)
             };
+            _cloudSync.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, _cloudSync.ClientRectangle, UiTheme.CardBorder, 6);
+            _cloudSync.Resize += (s, e) => _cloudSync.Invalidate();
+
+            // WinForms Dock=Top 后添加的排最上面，所以先加 encCard -> spacer -> _cloudSync
+            page.Controls.Add(encCard);
+            page.Controls.Add(spacer);
             page.Controls.Add(_cloudSync);
         }
 
@@ -1305,24 +1641,48 @@ namespace ContextToolbox
 
         void OnSaveClick(object sender, EventArgs e)
         {
-            if (_cloudSync != null) _cloudSync.SaveInputs();
+            // 分步独立保存：避免云同步页/菜单/守护某一步报错连坐导致核心设置丢失
+            var warnings = new System.Collections.Generic.List<string>();
+
             var cfg = CollectConfig();
             try
             {
                 cfg.SaveAll();
-                // 实时刷新 HKCU 右键菜单
-                RegistryMenuManager.ApplyMenus(cfg.Settings, Application.ExecutablePath);
-                // 同步热通知托盘守护重载配置与热键，避免独立 --settings 进程退出时截断发送
-                if (DaemonClient.IsDaemonRunning())
-                    DaemonClient.SendCommand(new DaemonCommand { Action = "reload_config" }, false);
-                SavedConfig = cfg;
-                DialogResult = DialogResult.OK;
-                Close();
             }
             catch (Exception ex)
             {
-                ModernDialog.Show(this, "保存失败", ex.Message, ModernDialogType.Error);
+                ModernDialog.Show(this, "保存核心设置失败", ex.Message, ModernDialogType.Error);
+                return;
             }
+
+            if (_cloudSync != null)
+            {
+                try { _cloudSync.SaveInputs(); }
+                catch (Exception ex) { warnings.Add("账号与同步配置保存异常：" + ex.Message); }
+            }
+
+            try
+            {
+                RegistryMenuManager.ApplyMenus(cfg.Settings, Application.ExecutablePath);
+            }
+            catch (Exception ex) { warnings.Add("右键菜单注册刷新异常：" + ex.Message); }
+
+            try
+            {
+                if (DaemonClient.IsDaemonRunning())
+                    DaemonClient.SendCommand(new DaemonCommand { Action = "reload_config" }, false);
+            }
+            catch (Exception ex) { warnings.Add("托盘守护热重载通知失败：" + ex.Message); }
+
+            SavedConfig = cfg;
+            if (warnings.Count > 0)
+            {
+                ModernDialog.Show(this, "核心设置已保存（部分联动步骤有警告）",
+                    "核心设置与 S3 配置已成功保存，但以下联动项出现异常：\n• " + string.Join("\n• ", warnings.ToArray()),
+                    ModernDialogType.Warning);
+            }
+            DialogResult = DialogResult.OK;
+            Close();
         }
     }
 }
