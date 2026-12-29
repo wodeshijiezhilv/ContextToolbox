@@ -223,6 +223,64 @@ namespace ContextToolbox.SelfTests
             AssertTrue(hasInfini && hasJianguo, "WebDAV presets must include InfiniCLOUD and Jianguoyun");
         }
 
+        static void TestHttpSend302RedirectAndAuthStrip()
+        {
+            // 模拟 Microsoft Graph /content 的 302 跨源重定向（127.0.0.1 -> localhost），验证不仅跟跳拿到正文，且剥离 Authorization 头
+            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            bool secondSawAuth = false;
+            var srvThread = new Thread(() =>
+            {
+                try
+                {
+                    for (int reqNo = 0; reqNo < 2; reqNo++)
+                    {
+                        using (var client = listener.AcceptTcpClient())
+                        using (var ns = client.GetStream())
+                        {
+                            client.ReceiveTimeout = 5000;
+                            byte[] buf = new byte[4096];
+                            int n = ns.Read(buf, 0, buf.Length);
+                            string reqTxt = Encoding.ASCII.GetString(buf, 0, Math.Max(0, n));
+                            if (reqTxt.StartsWith("GET /step1", StringComparison.Ordinal))
+                            {
+                                string resp = "HTTP/1.1 302 Found\r\nLocation: http://localhost:" + port + "/step2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                                byte[] rb = Encoding.ASCII.GetBytes(resp);
+                                ns.Write(rb, 0, rb.Length);
+                            }
+                            else
+                            {
+                                if (reqTxt.IndexOf("Authorization:", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    secondSawAuth = true;
+                                string body = "{\"device_id\":\"PC_TEST_01\",\"device_name\":\"测试机\"}";
+                                byte[] bb = Encoding.UTF8.GetBytes(body);
+                                string hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + bb.Length + "\r\nConnection: close\r\n\r\n";
+                                byte[] hb = Encoding.ASCII.GetBytes(hdr);
+                                ns.Write(hb, 0, hb.Length);
+                                ns.Write(bb, 0, bb.Length);
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }) { IsBackground = true };
+            srvThread.Start();
+            try
+            {
+                System.Net.WebHeaderCollection rh;
+                var hdrs = new Dictionary<string, string> { { "Authorization", "Bearer SECRET_TOKEN_123" } };
+                byte[] res = CloudAuthClient.HttpSend("http://127.0.0.1:" + port + "/step1", "GET", null, hdrs, null, 8000, out rh);
+                string txt = Encoding.UTF8.GetString(res);
+                AssertTrue(txt.Contains("PC_TEST_01"), "HttpSend must follow 302 redirect and read body, got: " + txt);
+                AssertTrue(!secondSawAuth, "Cross-host 302 redirect must strip Authorization header");
+            }
+            finally
+            {
+                try { listener.Stop(); } catch { }
+            }
+        }
+
         public static int Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
@@ -232,6 +290,7 @@ namespace ContextToolbox.SelfTests
             RunTest("S3Client SigV4 预签名 (Path-Style / Virtual-Hosted / 中文编码)", TestS3ClientSigV4AndAddressing);
             RunTest("ChunkStreamEngine 切片/中文名/同名防覆盖/小文件单卷/尾包并包/SHA-256 拦截", TestChunkSplitMergeChineseCollisionAndTamper);
             RunTest("DpapiHelper 本机加密往返 & WebDAV 预设目录", TestDpapiAndWebDavPresets);
+            RunTest("HttpSend 302 跨源重定向跟随 + Authorization 头剥离 (OneDrive /content)", TestHttpSend302RedirectAndAuthStrip);
 
             Console.WriteLine("");
             Console.WriteLine("自测结果：通过 {0} 项，失败 {1} 项。", _passed, _failed);

@@ -286,14 +286,24 @@ namespace ContextToolbox
             BuildCloudTab();
             BuildHistoryTab();
             BuildToolsTab();
-            _proxyHubCtrl = new ProxyHubControl(() => _cfg);
-            _tabProxyHub.Controls.Add(_proxyHubCtrl);
+            _tabs.SelectedIndexChanged += (s, e) =>
+            {
+                if (_tabs.SelectedTab == _tabProxyHub) EnsureProxyHubLoaded();
+            };
+            if (_initialMode == "proxy-hub") EnsureProxyHubLoaded();
 
             ResumeLayout(false);
             PerformLayout();
 
             _pollTimer = new System.Windows.Forms.Timer { Interval = 550 };
             _pollTimer.Tick += (s, e) => PollQueueOnce();
+        }
+
+        void EnsureProxyHubLoaded()
+        {
+            if (_proxyHubCtrl != null || _tabProxyHub == null) return;
+            _proxyHubCtrl = new ProxyHubControl(() => _cfg);
+            _tabProxyHub.Controls.Add(_proxyHubCtrl);
         }
 
         // =====================================================================

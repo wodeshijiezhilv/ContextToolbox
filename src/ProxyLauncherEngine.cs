@@ -44,6 +44,7 @@ namespace ContextToolbox
     {
         [DataMember(Name = "name")] public string Name { get; set; }
         [DataMember(Name = "path")] public string Path { get; set; }
+        [DataMember(Name = "extra_args", EmitDefaultValue = false)] public string ExtraArgs { get; set; }
         [DataMember(Name = "is_chromium")] public bool IsChromium { get; set; }
         [DataMember(Name = "is_opencode")] public bool IsOpenCode { get; set; }
     }
@@ -369,7 +370,19 @@ namespace ContextToolbox
             return false;
         }
 
-        public static bool LaunchWithProxy(string rawTarget, ProxyHubConfig cfg, out string message, bool? forceChromium = null, bool? forceOpenCode = null)
+        public static List<ProxyAppShortcut> DiscoverCommonProxyApps()
+        {
+            var found = new List<ProxyAppShortcut>();
+            string agy = FindAntigravityExe();
+            if (!string.IsNullOrEmpty(agy))
+                found.Add(new ProxyAppShortcut { Name = "Antigravity", Path = agy, IsChromium = true, IsOpenCode = false });
+            string oc = FindOpenCodeExe();
+            if (!string.IsNullOrEmpty(oc))
+                found.Add(new ProxyAppShortcut { Name = "OpenCode", Path = oc, IsChromium = false, IsOpenCode = true });
+            return found;
+        }
+
+        public static bool LaunchWithProxy(string rawTarget, ProxyHubConfig cfg, out string message, bool? forceChromium = null, bool? forceOpenCode = null, string extraArgs = null)
         {
             message = "";
             if (cfg == null) cfg = ProxyHubConfig.Load();
@@ -442,6 +455,7 @@ namespace ContextToolbox
             psi.EnvironmentVariables["NO_PROXY"] = noProxy;
             psi.EnvironmentVariables["no_proxy"] = noProxy;
 
+            var argParts = new List<string>();
             if (isChromium)
             {
                 var bypassItems = new List<string>();
@@ -451,8 +465,12 @@ namespace ContextToolbox
                     if (!string.IsNullOrEmpty(t) && !t.Contains("/")) bypassItems.Add(t);
                 }
                 string bypass = string.Join(";", bypassItems.ToArray());
-                psi.Arguments = string.Format("--proxy-server=\"{0}\" --proxy-bypass-list=\"{1}\"", proxyUrl, bypass);
+                argParts.Add(string.Format("--proxy-server=\"{0}\" --proxy-bypass-list=\"{1}\"", proxyUrl, bypass));
             }
+            if (!string.IsNullOrWhiteSpace(extraArgs))
+                argParts.Add(extraArgs.Trim());
+            if (argParts.Count > 0)
+                psi.Arguments = string.Join(" ", argParts.ToArray());
 
             try
             {

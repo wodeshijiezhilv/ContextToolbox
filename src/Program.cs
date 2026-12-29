@@ -393,7 +393,50 @@ namespace ContextToolbox
                 return;
             }
 
-            Application.Run(new MainCenterForm(cfg, mode, justUpgraded));
+            // 控制中心单实例锁：防止启动冷窗期内连按 F10 或重复点击弹出多个控制中心
+            bool centerCreated;
+            using (var centerMutex = new Mutex(true, @"Local\ContextToolbox_MainCenter_SingleInstance", out centerCreated))
+            {
+                if (!centerCreated)
+                {
+                    BringExistingCenterToFront();
+                    return;
+                }
+                Application.Run(new MainCenterForm(cfg, mode, justUpgraded));
+                GC.KeepAlive(centerMutex);
+            }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EnumWindows(EnumCenterProc cb, IntPtr lParam);
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+        delegate bool EnumCenterProc(IntPtr hWnd, IntPtr lParam);
+
+        static void BringExistingCenterToFront()
+        {
+            try
+            {
+                EnumWindows((hWnd, lp) =>
+                {
+                    if (!IsWindowVisible(hWnd)) return true;
+                    var sb = new StringBuilder(128);
+                    if (GetWindowText(hWnd, sb, sb.Capacity) > 0)
+                    {
+                        string title = sb.ToString();
+                        if (title.StartsWith("右键菜单工具箱", StringComparison.Ordinal) && title.Contains("统一控制中心"))
+                        {
+                            if (IsIconic(hWnd)) ShowWindow(hWnd, 9);
+                            SetForegroundWindow(hWnd);
+                            return false;
+                        }
+                    }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
         }
 
         static void RunQuickShredFlow(List<string> targets)

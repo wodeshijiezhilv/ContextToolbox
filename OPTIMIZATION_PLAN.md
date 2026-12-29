@@ -218,4 +218,44 @@
 - [ ] **P2 · 远期代码结构拆分**：后续版本按需拆分 2000+ 行单文件（`UndoTreeStore.cs`、`LargeFileTransferEngine.cs`、`TransferDaemon.cs`、`MainCenterForm.cs`）及合并 `Build-Setup.ps1` / `Install-Toolbox.ps1` 公共编译逻辑。
 
 ### 5. 验收结论与复验门槛
-- **复验门槛 & Batch 2 工程卫生状态**：① 6 个 BOM 清零 + `.editorconfig` 防复发 ✔；② 设置窗可缩放/可滚动 ✔；③ 设置项搜索直达与高亮 ✔；④ 顶栏与底栏入口收敛 ✔；⑤ 关键路径诊断日志 + `.csproj` + `Run-SelfTests.ps1` 零警告自测全绿 ✔ → **可进入最终实机验收，确认无误后统一提交发布**。
+- **复验门槛 & Batch 2 工程卫生状态**：① 6 个 BOM 清零 + `.editorconfig` 防复发 ✔；② 设置窗可缩放/可滚动 ✔；③ 设置项搜索直达与高亮 ✔；④ 顶栏与底栏入口收敛 ✔；⑤ 关键路径诊断日志 + `.csproj` + `Run-SelfTests.ps1` 零警告自测全绿 ✔ → **已于 2026-12-29 发布 `v1.1.1` 并通过 CI**。
+
+---
+
+## 十、2026-12-29 实机复测新发现问题记录（已全部修复落地）
+
+- [x] **P1 · 接收端切换代理/瞬断网后任务被永久跳过，网络恢复也无法自动重下**
+  - [`TransferDaemon.cs`](src/TransferDaemon.cs) `CloudInboxSyncLoop` 改为 30s → 90s → 5 分钟冷却并重置计数，切节点/网络恢复后自动重拉，不再永久拉黑；
+  - [`LargeFileTransferEngine.cs`](src/LargeFileTransferEngine.cs) `RangeDownloader` 补齐单段与单流瞬断重连、自动重探活跃代理及 `Range` 断点续传；
+  - [`LargeFileTransferForm.cs`](src/LargeFileTransferForm.cs) 同步放宽收件箱两处微裁切文案（`收完自动清理云端副本（省空间）` 与 `收件箱目录:`）。
+- [x] **P0 · 按 F10 唤起控制中心延迟明显，且延迟期间连按 F10 会弹出多个控制中心窗口**
+  - [`Program.cs`](src/Program.cs) `--center` 入口新增 `Local\ContextToolbox_MainCenter_SingleInstance` 单实例 `Mutex`（重复拉起时直接前置唤醒已有窗口并退出）；
+  - [`TransferDaemon.cs`](src/TransferDaemon.cs) `ToggleControlCenter()` 增加 320ms 防抖与 3.5s 启动空窗期保护，彻底杜绝连按多开；
+  - [`MainCenterForm.cs`](src/MainCenterForm.cs) 将重控件 `ProxyHubControl` 改为按需懒加载，显著加快控制中心冷启动速度。
+- [x] **P1 · 云端收件箱每 2.5 秒自动刷新打断选中状态，导致无法点「🗑 删除云端副本」**
+  - [`LargeFileTransferForm.cs`](src/LargeFileTransferForm.cs) `RenderInboxList()` 升级为数据签名防重绘（无变化不刷新）+ 重绘前后按 `TransferId` 保留选中行与滚动位置；
+  - 新增 `DeviceInboxStatusFile.RemoveRecord(...)`，选中已清理云端副本的纯本地历史记录时可直接确认移除，不再无响应。
+- [x] **P1 · 代理化启动器去硬编码重构（移除 Antigravity / OpenCode 大按钮，改为通用「代理程序清单」管理面板）**
+  - [`ProxyHubControl.cs`](src/ProxyHubControl.cs) 取消两个硬编码大按钮，单行收敛为 **「📂 选择 EXE 走代理」** + **「📋 代理程序清单…」** + SubProbe/右键管理/重新探测（彻底消除第二行裁切）；
+  - 新增 [`ProxyAppsManagerForm`](src/ProxyHubControl.cs) 管理小面板，展示所有走代理程序（名称/路径/模式与参数/状态），支持**双击直接复制路径**、一键代理启动、增删改、一键扫描本机常见工具，并持久化进 `proxy_hub.json` 随云同步跨机带走。
+- [x] **P0 · 修复 OneDrive API `/content` 302 跨源重定向失效（导致 AB 机设备列表为空 & 无法拉取清单）**
+  - [`CloudAccountEngine.cs`](src/CloudAccountEngine.cs) `HttpSend` 修复 `.NET Framework 4.x` 下 `AllowAutoRedirect = false` 收到 `302 Found` 走 `try` 正常返回而非 `WebException` 的底层缺陷，跟跳 `Location` 并在跨源时剥离 `Authorization` 头；
+  - [`tests/SelfTestRunner.cs`](tests/SelfTestRunner.cs) 新增本地回环 `TcpListener` 302 跨源跳转 + 认证头剥离自动化单测（自测扩展至 6/6）。
+- [x] **P1 · 按网盘渠道独立存储 Auth 中转 + `👁 显示/隐藏` 开关 + 中转登录修复 + 消除重复测试按钮**
+  - [`CloudAccountEngine.cs`](src/CloudAccountEngine.cs) 新增按渠道独立的 `ProviderBrokers`，不再跨网盘串用同一条中转链接；
+  - [`CloudSyncControl.cs`](src/CloudSyncControl.cs) 新增 Auth 中转右侧 `👁 显示 / 🙈 隐藏` 按钮、账号状态显式带渠道名、修复空 Broker 点「🔑 中转登录」误跳直连弹窗并补齐「🗑 清空已存凭据」按钮；
+  - [`SettingsForm.cs`](src/SettingsForm.cs) 移除第 6 页底栏重复的「🔗 测试当前渠道」按钮，统一保留渠道右侧内联「🔗 测试」；
+  - [`LargeFileTransferEngine.cs`](src/LargeFileTransferEngine.cs) & [`LargeFileTransferForm.cs`](src/LargeFileTransferForm.cs) 将 Google Drive 上传升级为 16 MB 流式分块 + 最多 3 线程多卷并发上传。
+
+---
+
+## 十一、v1.2.0 规划：面向他人的口令传输（无需同账号登录）
+
+> 背景：`v1.1.x` 已打通「本人多台电脑同账号零干预静默直传」。下一步扩展「发给陌生人/朋友」场景，参考远程软件输入验证码/口令即可互传，同时坚持零中心化运维负担。
+
+- [ ] **方案 A（实时 P2P 口令直传 · 集成 `croc` 引擎至资源下载中心）**
+  - 在资源下载中心新增可选组件 `croc.exe`（MIT 开源单文件 Go 引擎，~8 MB，按需下载）；
+  - 发送端选文件自动生成一次性口令（如 `7341-star-moon`），接收端在工具箱输入口令即可端到端加密直传（局域网满速千兆、公网自动打洞/公共中继兜底，免登录网盘、不占云空间、支持断点续传）。
+- [ ] **方案 B（离线 6 位异步取件码 · 复用自有 S3 / Worker）**
+  - 发送端上传分包至自有 S3 桶并写入带过期时间的 `_pickup/<6位码>.json` 清单索引（可叠加口令加密）；
+  - 接收端免登录任意账号，在收件箱输入 6 位取件码即可异步多线程/IDM 拉取并校验 SHA-256 合并，适合发送方离线后对方隔天领取。

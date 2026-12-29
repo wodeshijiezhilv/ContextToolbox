@@ -18,13 +18,17 @@ namespace ContextToolbox
 
         ProxyHubConfig _hubCfg;
         readonly Dictionary<string, WebDavProfile> _wdDrafts = new Dictionary<string, WebDavProfile>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, string> _brokerDrafts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         string _activeWdId = "jianguoyun";
         bool _suppressWdPresetEvent;
+        bool _showBrokerPlain = false;
 
         CheckBox _chkScopeToolbox, _chkScopeAudit, _chkScopeV2rayN, _chkScopeSubProbe;
         Label _lblWdPresetRow, _lblV2DirRow;
         ComboBox _cboWdPreset;
         Button _btnInlineTest;
+        Button _btnToggleBrokerVis;
+        TableLayoutPanel _syncTbl;
         Panel _pnlV2DirRow;
         TextBox _txtV2Dir;
         ComboBox _cboSyncChannel;
@@ -169,11 +173,22 @@ namespace ContextToolbox
             syncTbl.Controls.Add(_cboWdPreset, 1, 3);
             syncTbl.SetColumnSpan(_cboWdPreset, 2);
 
+            _syncTbl = syncTbl;
             _lblTargetRow = new Label { Dock = DockStyle.Fill, Text = "目标地址:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
             syncTbl.Controls.Add(_lblTargetRow, 0, 4);
-            _txtSyncTarget = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
+            _txtSyncTarget = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 4, 3) };
             syncTbl.Controls.Add(_txtSyncTarget, 1, 4);
-            syncTbl.SetColumnSpan(_txtSyncTarget, 2);
+            _btnToggleBrokerVis = UiTheme.CreateButton("👁 显示", 0, 0, 62, 24, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnToggleBrokerVis.Dock = DockStyle.Fill;
+            _btnToggleBrokerVis.Margin = new Padding(0, 2, 0, 2);
+            _btnToggleBrokerVis.Visible = false;
+            _btnToggleBrokerVis.Click += (s, e) =>
+            {
+                _showBrokerPlain = !_showBrokerPlain;
+                _txtSyncTarget.UseSystemPasswordChar = !_showBrokerPlain;
+                _btnToggleBrokerVis.Text = _showBrokerPlain ? "🙈 隐藏" : "👁 显示";
+            };
+            syncTbl.Controls.Add(_btnToggleBrokerVis, 2, 4);
 
             var credInit = CloudAccountStore.Load();
             _lblCredRow = new Label { Dock = DockStyle.Fill, Text = "账号/凭据:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
@@ -192,13 +207,13 @@ namespace ContextToolbox
 
             _oauthRow = new Panel { Dock = DockStyle.Fill, Visible = false };
             _lblOAuthState = new Label { Dock = DockStyle.Fill, Font = UiTheme.FontRegular(8.4F), ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft, Text = "未绑定账号", AutoEllipsis = true };
-            _btnOAuthDirect = UiTheme.CreateButton("⚡ 直连(免域名)", 0, 1, 102, 26, UiTheme.TealSoft, UiTheme.Teal, true);
+            _btnOAuthDirect = UiTheme.CreateButton("⚡ 直连(免域)", 0, 1, 100, 26, UiTheme.TealSoft, UiTheme.Teal, true);
             _btnOAuthDirect.Dock = DockStyle.Right;
             _btnOAuthDirect.Click += OnOAuthDirectClick;
-            _btnOAuthLogin = UiTheme.CreateButton("🔑 中转登录", 0, 1, 84, 26, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            _btnOAuthLogin = UiTheme.CreateButton("🔑 中转登录", 0, 1, 96, 26, UiTheme.PrimarySoft, UiTheme.Primary, true);
             _btnOAuthLogin.Dock = DockStyle.Right;
             _btnOAuthLogin.Click += OnOAuthLoginClick;
-            _btnOAuthUnbind = UiTheme.CreateButton("解绑", 0, 1, 48, 26, UiTheme.DangerSoft, UiTheme.Danger, false);
+            _btnOAuthUnbind = UiTheme.CreateButton("解绑", 0, 1, 52, 26, UiTheme.DangerSoft, UiTheme.Danger, false);
             _btnOAuthUnbind.Dock = DockStyle.Right;
             _btnOAuthUnbind.Click += OnOAuthUnbindClick;
             _oauthRow.Controls.Add(_lblOAuthState);
@@ -402,21 +417,34 @@ namespace ContextToolbox
             _chkCloseV2OnRestore.Visible = showV2;
         }
 
+        static bool IsOAuthChannelKey(string k)
+        {
+            return k == "onedrive" || k == "gdrive" || k == "baidu" || k == "dropbox";
+        }
+
         string _lastChannelKey = "";
 
         void UpdateChannelFields()
         {
             if (_lastChannelKey == "webdav")
                 SnapshotCurrentWebDavDraft();
+            else if (IsOAuthChannelKey(_lastChannelKey) && _txtSyncTarget != null)
+                _brokerDrafts[_lastChannelKey] = (_txtSyncTarget.Text ?? "").Trim();
 
             string ch = SelectedChannelKey();
+            bool channelChanged = !string.IsNullOrEmpty(_lastChannelKey) && !string.Equals(_lastChannelKey, ch, StringComparison.OrdinalIgnoreCase);
             _lastChannelKey = ch;
-            bool isOAuth = (ch == "onedrive" || ch == "gdrive" || ch == "baidu" || ch == "dropbox");
+            bool isOAuth = IsOAuthChannelKey(ch);
             bool isWd = (ch == "webdav");
             _wdSplit.Visible = !isOAuth;
             _oauthRow.Visible = isOAuth;
             if (_lblWdPresetRow != null) _lblWdPresetRow.Visible = isWd;
             if (_cboWdPreset != null) _cboWdPreset.Visible = isWd;
+            if (_btnToggleBrokerVis != null && _syncTbl != null)
+            {
+                _btnToggleBrokerVis.Visible = isOAuth;
+                _syncTbl.SetColumnSpan(_txtSyncTarget, isOAuth ? 1 : 2);
+            }
 
             if (ch == "s3")
             {
@@ -427,6 +455,11 @@ namespace ContextToolbox
                 _lblCredRow.Text = "WebDAV 凭据:";
                 _txtWebDavUser.Enabled = false;
                 _txtWebDavPass.Enabled = false;
+                if (channelChanged && _lblSyncStatus != null)
+                {
+                    _lblSyncStatus.ForeColor = UiTheme.TextSub;
+                    _lblSyncStatus.Text = "• 当前渠道：S3 对象存储（复用「☁ 云分享 (S3)」已配置的存储桶与密钥）。";
+                }
             }
             else if (ch == "webdav")
             {
@@ -442,30 +475,47 @@ namespace ContextToolbox
             else if (isOAuth)
             {
                 bool canDirect = CloudAuthClient.SupportsDirectLoopbackOAuth(ch);
+                string provLabel = CloudAuthClient.GetProviderLabel(ch);
                 _lblTargetRow.Text = "Auth 中转:";
                 _txtSyncTarget.ReadOnly = false;
-                _txtSyncTarget.UseSystemPasswordChar = true;
-                _txtSyncTarget.Text = CloudAccountStore.Load().AuthBrokerUrl ?? "";
+                _txtSyncTarget.UseSystemPasswordChar = !_showBrokerPlain;
+                if (_btnToggleBrokerVis != null) _btnToggleBrokerVis.Text = _showBrokerPlain ? "🙈 隐藏" : "👁 显示";
+
+                string brokerVal;
+                if (!_brokerDrafts.TryGetValue(ch, out brokerVal))
+                {
+                    brokerVal = CloudAccountStore.GetBrokerUrl(ch);
+                    _brokerDrafts[ch] = brokerVal;
+                }
+                _txtSyncTarget.Text = brokerVal ?? "";
                 UiTheme.SetPlaceholder(_txtSyncTarget, canDirect
-                    ? "可选：填自建 Broker 地址；留空可直接点下方「⚡ 直连(免域名)」"
-                    : "填写自建 Auth Broker HTTPS 地址（截图自动掩码隐藏）");
+                    ? ("可选：填 " + provLabel + " 专属 Auth 中转地址；留空可点「⚡ 直连(免域)」")
+                    : ("填写 " + provLabel + " 专属 Auth Broker HTTPS 地址（右侧可切换显示）"));
+
                 _lblCredRow.Text = "账号状态:";
                 _btnOAuthDirect.Visible = canDirect;
                 var prof = CloudAccountStore.GetProfile(ch);
                 if (prof != null && prof.IsBound)
                 {
                     _lblOAuthState.ForeColor = UiTheme.Success;
-                    string modeTag = prof.IsDirectMode ? " [直连]" : "";
-                    _lblOAuthState.Text = "✔ " + (prof.AccountLabel ?? "已绑定") + modeTag;
+                    string modeTag = prof.IsDirectMode ? " [直连]" : " [中转]";
+                    _lblOAuthState.Text = "✔ " + provLabel + "：" + (prof.AccountLabel ?? "已绑定") + modeTag;
                     _btnOAuthLogin.Text = "中转重登";
                     _btnOAuthUnbind.Visible = true;
                 }
                 else
                 {
                     _lblOAuthState.ForeColor = UiTheme.TextSub;
-                    _lblOAuthState.Text = "未绑定 " + CloudAuthClient.GetProviderLabel(ch);
+                    _lblOAuthState.Text = "○ 未绑定 " + provLabel;
                     _btnOAuthLogin.Text = canDirect ? "🔑 中转登录" : "🔑 登录绑定";
                     _btnOAuthUnbind.Visible = false;
+                }
+                if (channelChanged && _lblSyncStatus != null)
+                {
+                    _lblSyncStatus.ForeColor = UiTheme.TextSub;
+                    _lblSyncStatus.Text = (prof != null && prof.IsBound)
+                        ? ("• 当前渠道：" + provLabel + "（已绑定 " + (prof.AccountLabel ?? "") + "），各网盘 Auth 中转地址已独立记忆。")
+                        : ("• 当前渠道：" + provLabel + "（尚未绑定，可点「⚡ 直连(免域)」或填写专属 Auth 中转地址后点「🔑 中转登录」）。");
                 }
             }
             else
@@ -477,6 +527,11 @@ namespace ContextToolbox
                 _lblCredRow.Text = "WebDAV 凭据:";
                 _txtWebDavUser.Enabled = false;
                 _txtWebDavPass.Enabled = false;
+                if (channelChanged && _lblSyncStatus != null)
+                {
+                    _lblSyncStatus.ForeColor = UiTheme.TextSub;
+                    _lblSyncStatus.Text = "• 当前渠道：本地 / 同步盘加密包（.enc）。";
+                }
             }
         }
 
@@ -491,10 +546,13 @@ namespace ContextToolbox
                 CloudAccountStore.SaveWebDavProfiles(_wdDrafts.Values, _activeWdId, _hubCfg, _txtSyncPwd.Text);
                 PopulateWebDavPresetCombo();
             }
-            else if (ch == "onedrive" || ch == "gdrive" || ch == "baidu" || ch == "dropbox")
+            else if (IsOAuthChannelKey(ch))
             {
+                _brokerDrafts[ch] = (_txtSyncTarget.Text ?? "").Trim();
                 CloudAccountStore.SaveWebDavProfiles(_wdDrafts.Values, _activeWdId, _hubCfg, _txtSyncPwd.Text);
-                CloudAccountStore.SaveSyncCredentials(_txtSyncTarget.Text.Trim(), null, _txtSyncPwd.Text);
+                foreach (var kv in _brokerDrafts)
+                    CloudAccountStore.SaveProviderBrokerUrl(kv.Key, kv.Value);
+                CloudAccountStore.SaveSyncCredentials(null, null, _txtSyncPwd.Text);
             }
             else if (ch == "local")
             {
@@ -590,9 +648,15 @@ namespace ContextToolbox
             SaveInputs();
             string ch = SelectedChannelKey();
             string broker = _txtSyncTarget.Text.Trim();
-            if (string.IsNullOrEmpty(broker) && CloudAuthClient.SupportsDirectLoopbackOAuth(ch))
+            if (string.IsNullOrEmpty(broker))
             {
-                OnOAuthDirectClick(sender, e);
+                ModernDialog.Show(FindForm(), "尚未填写 Auth 中转地址",
+                    "请先在上方「Auth 中转:」输入框中粘贴你的自建 Auth Broker HTTPS 地址，再点击「🔑 中转登录」。\n\n" +
+                    (CloudAuthClient.SupportsDirectLoopbackOAuth(ch)
+                        ? "（如果不想使用自建中转，请点击左侧「⚡ 直连(免域)」使用本机 Client ID 直连）"
+                        : "（该网盘当前需填写自建 Auth Broker 地址后登录）"),
+                    ModernDialogType.Warning);
+                _txtSyncTarget.Focus();
                 return;
             }
             if (_oauthCts != null) { try { _oauthCts.Cancel(); } catch { } }
@@ -637,7 +701,16 @@ namespace ContextToolbox
             string ch = SelectedChannelKey();
             if (MessageBox.Show("确定解绑当前 " + CloudAuthClient.GetProviderLabel(ch) + " 账号吗？", "解绑确认",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            var existingDirect = CloudAccountStore.GetDirectApp(ch);
             CloudAccountStore.RemoveProfile(ch);
+            if (existingDirect != null && !string.IsNullOrEmpty(existingDirect.ClientId))
+            {
+                if (MessageBox.Show("检测到本机还保存了该渠道的「直连 Client ID / Secret」，是否一并清除？", "清除直连凭据",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                {
+                    CloudAccountStore.SaveDirectApp(ch, "", "");
+                }
+            }
             UpdateChannelFields();
             _lblSyncStatus.Text = "已解绑 " + CloudAuthClient.GetProviderLabel(ch);
         }
@@ -940,13 +1013,23 @@ namespace ContextToolbox
                 Text = "原理：授权时仅在本机 127.0.0.1 临时监听随机回环端口（免管理员、不弹防火墙），拿码后立即关闭并直连官方换取令牌。"
             };
 
-            _btnCancel = UiTheme.CreateButton("取消", 308, 304, 86, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            var btnClear = UiTheme.CreateButton("🗑 清空已存凭据", 16, 304, 126, 34, UiTheme.DangerSoft, UiTheme.Danger, false);
+            btnClear.Click += (s, e) =>
+            {
+                _txtClientId.Text = "";
+                _txtClientSecret.Text = "";
+                CloudAccountStore.SaveDirectApp(_provider, "", "");
+                _lblStatus.ForeColor = UiTheme.TextSub;
+                _lblStatus.Text = "✔ 已清空本机保存的直连 Client ID 与 Client Secret。";
+            };
+
+            _btnCancel = UiTheme.CreateButton("取消", 274, 304, 84, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             _btnCancel.Click += (s, e) => { if (_cts != null) { try { _cts.Cancel(); } catch { } } DialogResult = DialogResult.Cancel; Close(); };
 
-            _btnGo = UiTheme.CreateButton("🚀 打开浏览器直连授权", 402, 304, 142, 34, UiTheme.Primary, Color.White, true);
+            _btnGo = UiTheme.CreateButton("🚀 打开浏览器直连授权", 366, 304, 178, 34, UiTheme.Primary, Color.White, true);
             _btnGo.Click += OnGoClick;
 
-            Controls.AddRange(new Control[] { lblGuide, btnConsole, l1, _txtClientId, l2, _txtClientSecret, _lblStatus, _btnCancel, _btnGo });
+            Controls.AddRange(new Control[] { lblGuide, btnConsole, l1, _txtClientId, l2, _txtClientSecret, _lblStatus, btnClear, _btnCancel, _btnGo });
         }
 
         void OnGoClick(object sender, EventArgs e)

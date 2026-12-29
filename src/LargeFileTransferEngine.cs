@@ -119,6 +119,17 @@ namespace ContextToolbox
             }
         }
 
+        public static void RemoveRecord(string transferId)
+        {
+            if (string.IsNullOrEmpty(transferId)) return;
+            lock (StatusLock)
+            {
+                var st = Load();
+                int removed = st.Records.RemoveAll(r => r != null && string.Equals(r.TransferId, transferId, StringComparison.OrdinalIgnoreCase));
+                if (removed > 0) AtomicFileStore.WriteJson(FilePath, st);
+            }
+        }
+
         public static void UpdatePollNote(string note)
         {
             lock (StatusLock)
@@ -976,18 +987,21 @@ namespace ContextToolbox
 
         static void DownloadSingleStream(string url, string tmpPath, string destPath, long total, string provider, string customAuthHeader, ProxyHubConfig hubCfg, IWebProxy proxy, CancellationToken ct, Action<long, long> onProgress)
         {
-            for (int authRetry = 0; authRetry < 2; authRetry++)
+            IWebProxy curProxy = proxy;
+            bool forceRefresh = false;
+            for (int attempt = 0; attempt < 4; attempt++)
             {
+                ct.ThrowIfCancellationRequested();
                 var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
                 req.Timeout = 60000;
                 req.ReadWriteTimeout = 60000;
                 req.UserAgent = "ContextToolbox/" + AppVersionInfo.Version;
-                if (proxy != null) req.Proxy = proxy;
+                if (curProxy != null) req.Proxy = curProxy;
                 if (!string.IsNullOrEmpty(customAuthHeader)) req.Headers["Authorization"] = customAuthHeader;
                 else
                 {
-                    string tok = GetTokenIfNeeded(provider, hubCfg, authRetry > 0);
+                    string tok = GetTokenIfNeeded(provider, hubCfg, forceRefresh);
                     if (!string.IsNullOrEmpty(tok)) req.Headers["Authorization"] = "Bearer " + tok;
                 }
 
@@ -1013,35 +1027,56 @@ namespace ContextToolbox
                     File.Move(tmpPath, destPath);
                     return;
                 }
+                catch (OperationCanceledException) { throw; }
                 catch (WebException wex)
                 {
                     var er = wex.Response as HttpWebResponse;
-                    if (authRetry == 0 && er != null && (int)er.StatusCode == 401 && !string.IsNullOrEmpty(provider))
+                    int code = er != null ? (int)er.StatusCode : 0;
+                    if (er != null) er.Dispose();
+                    if (code == 401 && !forceRefresh && !string.IsNullOrEmpty(provider))
                     {
-                        er.Dispose();
+                        forceRefresh = true;
                         continue;
                     }
-                    if (er != null) er.Dispose();
-                    throw;
+                    if (code == 403 || code == 404 || attempt >= 3) throw;
+                    DiagnosticLog.Warn("RangeDownloader.Single", "单流下载瞬断，重试第 " + (attempt + 1) + " 次", wex);
+                    Thread.Sleep(1000 * (attempt + 1));
+                    if (!string.IsNullOrEmpty(provider))
+                        curProxy = CloudAuthClient.ResolveHttpProxy(hubCfg, provider);
+                }
+                catch (IOException ioEx)
+                {
+                    if (attempt >= 3) throw;
+                    DiagnosticLog.Warn("RangeDownloader.Single", "单流读写中断，重试第 " + (attempt + 1) + " 次", ioEx);
+                    Thread.Sleep(1000 * (attempt + 1));
+                    if (!string.IsNullOrEmpty(provider))
+                        curProxy = CloudAuthClient.ResolveHttpProxy(hubCfg, provider);
                 }
             }
         }
 
         static void DownloadRangeSegment(string url, long start, long end, string provider, string customAuthHeader, ProxyHubConfig hubCfg, IWebProxy proxy, CancellationToken ct, Action<long, byte[], int> onChunk)
         {
-            for (int authRetry = 0; authRetry < 2; authRetry++)
+            long expectedLen = end - start + 1;
+            long written = 0;
+            IWebProxy curProxy = proxy;
+            bool forceRefresh = false;
+
+            for (int attempt = 0; attempt < 5 && written < expectedLen; attempt++)
             {
+                ct.ThrowIfCancellationRequested();
+                long segStart = start + written;
                 var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
                 req.Timeout = 45000;
                 req.ReadWriteTimeout = 45000;
                 req.UserAgent = "ContextToolbox/" + AppVersionInfo.Version;
-                if (proxy != null) req.Proxy = proxy;
-                req.AddRange(start, end);
+                if (curProxy != null) req.Proxy = curProxy;
+                req.AddRange(segStart, end);
                 if (!string.IsNullOrEmpty(customAuthHeader)) req.Headers["Authorization"] = customAuthHeader;
                 else
                 {
-                    string tok = GetTokenIfNeeded(provider, hubCfg, authRetry > 0);
+                    string tok = GetTokenIfNeeded(provider, hubCfg, forceRefresh);
                     if (!string.IsNullOrEmpty(tok)) req.Headers["Authorization"] = "Bearer " + tok;
                 }
 
@@ -1050,13 +1085,11 @@ namespace ContextToolbox
                     using (var resp = (HttpWebResponse)req.GetResponse())
                     using (var rs = resp.GetResponseStream())
                     {
-                        long expectedLen = end - start + 1;
-                        if (resp.StatusCode == HttpStatusCode.OK && start > 0)
+                        if (resp.StatusCode == HttpStatusCode.OK && segStart > 0)
                             throw new Exception("服务端未响应分段 Range (HTTP 200)");
                         byte[] buf = new byte[128 * 1024];
                         int n;
-                        long pos = start;
-                        long written = 0;
+                        long pos = segStart;
                         while (rs != null && written < expectedLen && (n = rs.Read(buf, 0, (int)Math.Min(buf.Length, expectedLen - written))) > 0)
                         {
                             ct.ThrowIfCancellationRequested();
@@ -1065,20 +1098,36 @@ namespace ContextToolbox
                             written += n;
                         }
                     }
-                    return;
+                    if (written >= expectedLen) return;
                 }
+                catch (OperationCanceledException) { throw; }
                 catch (WebException wex)
                 {
                     var er = wex.Response as HttpWebResponse;
-                    if (authRetry == 0 && er != null && (int)er.StatusCode == 401 && !string.IsNullOrEmpty(provider))
+                    int code = er != null ? (int)er.StatusCode : 0;
+                    if (er != null) er.Dispose();
+                    if (code == 401 && !forceRefresh && !string.IsNullOrEmpty(provider))
                     {
-                        er.Dispose();
+                        forceRefresh = true;
                         continue;
                     }
-                    if (er != null) er.Dispose();
-                    throw;
+                    if (code == 403 || code == 404 || attempt >= 4) throw;
+                    DiagnosticLog.Warn("RangeDownloader.Segment", string.Format("分段 {0}-{1} 瞬断（已下 {2}B），重探代理并断点续传第 {3} 次", start, end, written, attempt + 1), wex);
+                    Thread.Sleep(1000 * (attempt + 1));
+                    if (!string.IsNullOrEmpty(provider))
+                        curProxy = CloudAuthClient.ResolveHttpProxy(hubCfg, provider);
+                }
+                catch (IOException ioEx)
+                {
+                    if (attempt >= 4) throw;
+                    DiagnosticLog.Warn("RangeDownloader.Segment", string.Format("分段 {0}-{1} IO中断（已下 {2}B），断点续传第 {3} 次", start, end, written, attempt + 1), ioEx);
+                    Thread.Sleep(1000 * (attempt + 1));
+                    if (!string.IsNullOrEmpty(provider))
+                        curProxy = CloudAuthClient.ResolveHttpProxy(hubCfg, provider);
                 }
             }
+            if (written < expectedLen)
+                throw new IOException(string.Format("分段下载不完整（期望 {0} B，实际 {1} B）", expectedLen, written));
         }
     }
 
@@ -1330,19 +1379,24 @@ namespace ContextToolbox
             return null;
         }
 
+        static readonly object GDriveFolderLock = new object();
+
         internal static string EnsureGDriveSubFolder(string token, IWebProxy proxy, string parentId, string name)
         {
-            string existing = FindGDriveSubFolder(token, proxy, parentId, name);
-            if (!string.IsNullOrEmpty(existing)) return existing;
+            lock (GDriveFolderLock)
+            {
+                string existing = FindGDriveSubFolder(token, proxy, parentId, name);
+                if (!string.IsNullOrEmpty(existing)) return existing;
 
-            byte[] meta = Encoding.UTF8.GetBytes(string.Format("{{\"name\":\"{0}\",\"mimeType\":\"application/vnd.google-apps.folder\",\"parents\":[\"{1}\"]}}",
-                name.Replace("\"", "\\\""), parentId));
-            WebHeaderCollection rh;
-            var created = CloudAuthClient.JsonDeserialize<GDriveFileDto>(CloudAuthClient.HttpSend(
-                "https://www.googleapis.com/drive/v3/files", "POST", meta,
-                new Dictionary<string, string> { { "Authorization", "Bearer " + token }, { "Content-Type", "application/json" } },
-                proxy, 30000, out rh));
-            return created != null ? created.Id : "";
+                byte[] meta = Encoding.UTF8.GetBytes(string.Format("{{\"name\":\"{0}\",\"mimeType\":\"application/vnd.google-apps.folder\",\"parents\":[\"{1}\"]}}",
+                    name.Replace("\"", "\\\""), parentId));
+                WebHeaderCollection rh;
+                var created = CloudAuthClient.JsonDeserialize<GDriveFileDto>(CloudAuthClient.HttpSend(
+                    "https://www.googleapis.com/drive/v3/files", "POST", meta,
+                    new Dictionary<string, string> { { "Authorization", "Bearer " + token }, { "Content-Type", "application/json" } },
+                    proxy, 30000, out rh));
+                return created != null ? created.Id : "";
+            }
         }
 
         static void UploadPartToGDrive(
@@ -1356,7 +1410,7 @@ namespace ContextToolbox
             var proxy = CloudAuthClient.ResolveHttpProxy(hubCfg, "gdrive");
             long total = new FileInfo(localPath).Length;
 
-            // 先定位/创建 DeviceInbox/<transferId>
+            // 先定位/创建 DeviceInbox/<transferId>（加锁防多卷并发创建重复目录）
             string inboxRootId = EnsureGDriveSubFolder(tok, proxy, "root", "ContextToolbox_DeviceInbox");
             string txFolderId = EnsureGDriveSubFolder(tok, proxy, inboxRootId, transferId);
             outFolderId = txFolderId;
@@ -1375,7 +1429,9 @@ namespace ContextToolbox
             string sessionUri = rh != null ? rh["Location"] : null;
             if (string.IsNullOrEmpty(sessionUri)) throw new Exception("Google Drive 未返回上传会话 Location");
 
-            const int chunkSz = 4 * 1024 * 1024; // Google Drive 必须为 256 KiB 的整数倍
+            // 16 MB 分块（满足 Google Drive 256 KiB 整数倍要求）+ 流式 256KB 推送，大幅减少跨海代理 308 停等 RTT
+            const int chunkSz = 16 * 1024 * 1024;
+            const int streamSlice = 256 * 1024;
             byte[] buf = new byte[chunkSz];
             long offset = 0;
             GDriveFileDto finalDto = null;
@@ -1388,41 +1444,68 @@ namespace ContextToolbox
                     int read = total == 0 ? 0 : ReadExact(fs, buf, (int)Math.Min(chunkSz, total - offset));
                     if (total > 0 && read <= 0) break;
 
-                    var req = (HttpWebRequest)WebRequest.Create(sessionUri);
-                    req.Method = "PUT";
-                    req.Timeout = 120000;
-                    req.ReadWriteTimeout = 120000;
-                    req.ContentType = "application/octet-stream";
-                    req.ContentLength = read;
-                    if (proxy != null) req.Proxy = proxy;
-                    if (total > 0)
-                        req.Headers["Content-Range"] = string.Format("bytes {0}-{1}/{2}", offset, offset + read - 1, total);
-
-                    if (read > 0)
-                        using (var rs = req.GetRequestStream()) rs.Write(buf, 0, read);
-
-                    try
+                    for (int attempt = 0; attempt < 3; attempt++)
                     {
-                        using (var resp = (HttpWebResponse)req.GetResponse())
-                        using (var sr = resp.GetResponseStream())
+                        try
                         {
-                            if (sr != null)
+                            var req = (HttpWebRequest)WebRequest.Create(sessionUri);
+                            req.Method = "PUT";
+                            req.AllowWriteStreamBuffering = false;
+                            req.Timeout = 180000;
+                            req.ReadWriteTimeout = 180000;
+                            req.ContentType = "application/octet-stream";
+                            req.ContentLength = read;
+                            if (proxy != null) req.Proxy = proxy;
+                            if (total > 0)
+                                req.Headers["Content-Range"] = string.Format("bytes {0}-{1}/{2}", offset, offset + read - 1, total);
+
+                            if (read > 0)
                             {
-                                using (var ms = new MemoryStream()) { sr.CopyTo(ms); finalDto = CloudAuthClient.JsonDeserialize<GDriveFileDto>(ms.ToArray()); }
+                                using (var rs = req.GetRequestStream())
+                                {
+                                    int written = 0;
+                                    while (written < read)
+                                    {
+                                        ct.ThrowIfCancellationRequested();
+                                        int take = Math.Min(streamSlice, read - written);
+                                        rs.Write(buf, written, take);
+                                        written += take;
+                                        if (onProgress != null) onProgress(offset + written, total);
+                                    }
+                                }
                             }
+
+                            try
+                            {
+                                using (var resp = (HttpWebResponse)req.GetResponse())
+                                using (var sr = resp.GetResponseStream())
+                                {
+                                    if (sr != null)
+                                    {
+                                        using (var ms = new MemoryStream()) { sr.CopyTo(ms); finalDto = CloudAuthClient.JsonDeserialize<GDriveFileDto>(ms.ToArray()); }
+                                    }
+                                }
+                            }
+                            catch (WebException wex)
+                            {
+                                var er = wex.Response as HttpWebResponse;
+                                if (er != null && (int)er.StatusCode == 308)
+                                {
+                                    er.Dispose(); // 308 Resume Incomplete 是正常分块续传状态
+                                }
+                                else
+                                {
+                                    if (er != null) er.Dispose();
+                                    throw;
+                                }
+                            }
+                            break;
                         }
-                    }
-                    catch (WebException wex)
-                    {
-                        var er = wex.Response as HttpWebResponse;
-                        if (er != null && (int)er.StatusCode == 308)
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception)
                         {
-                            er.Dispose(); // 308 Resume Incomplete 是正常分块续传状态
-                        }
-                        else
-                        {
-                            if (er != null) er.Dispose();
-                            throw;
+                            if (attempt >= 2) throw;
+                            Thread.Sleep(800 * (attempt + 1));
                         }
                     }
 
@@ -1805,7 +1888,12 @@ namespace ContextToolbox
                         raw = CloudAuthClient.HttpSend("https://graph.microsoft.com/v1.0/me/drive/special/approot:/" + OneDriveRootRel + "/_devices:/children",
                             "GET", null, new Dictionary<string, string> { { "Authorization", "Bearer " + tok } }, proxy, 25000, out rh);
                     }
-                    catch { return result; }
+                    catch (Exception ex)
+                    {
+                        if (!ex.Message.Contains("HTTP 404"))
+                            DiagnosticLog.Warn("CloudDeviceInbox.OneDriveDevices", "列举 OneDrive 设备目录失败", ex);
+                        return result;
+                    }
                     var list = CloudAuthClient.JsonDeserialize<GraphItemListResp>(raw);
                     if (list != null && list.Value != null)
                     {
@@ -1819,7 +1907,10 @@ namespace ContextToolbox
                                 var dc = CloudAuthClient.JsonDeserialize<DeviceCardDto>(b);
                                 if (dc != null && !string.IsNullOrEmpty(dc.DeviceId)) result.Add(dc);
                             }
-                            catch { }
+                            catch (Exception ex)
+                            {
+                                DiagnosticLog.Warn("CloudDeviceInbox.OneDriveDevices", "读取 OneDrive 设备名片失败：" + it.Name, ex);
+                            }
                         }
                     }
                 }

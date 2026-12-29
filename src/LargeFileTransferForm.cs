@@ -44,6 +44,7 @@ namespace ContextToolbox
         SmoothProgressBar _barRecv;
         Button _btnRefreshInbox, _btnDownloadSelected, _btnDeleteCloudSelected, _btnRecvCancel, _btnImportExternal;
         List<CloudInboxItem> _cloudItems = new List<CloudInboxItem>();
+        string _lastInboxRenderSig = "";
 
         // Tab 2: 🔪 独立本地切片 / Telegram 大包
         TextBox _txtSplitSrc, _txtSplitOut;
@@ -578,6 +579,7 @@ namespace ContextToolbox
                 var others = new List<DeviceCardDto>();
                 try
                 {
+                    try { CloudDeviceInboxEngine.HeartbeatDevice(ch, appCfg, hubCfg, devCfg); } catch { }
                     var all = CloudDeviceInboxEngine.ListKnownDevices(ch, appCfg, hubCfg, devCfg);
                     foreach (var d in all)
                     {
@@ -761,41 +763,87 @@ namespace ContextToolbox
                     mf.TargetDeviceId = targetId;
                     mf.TargetDeviceName = targetName;
 
+                    int maxUploadWorkers = (singleMode || ch == "onedrive_local" || mf.Chunks.Count <= 1)
+                        ? 1
+                        : Math.Min(3, mf.Chunks.Count);
+
                     AppendSendLog(singleMode
                         ? string.Format("第 2/3 步：正在直传原文件至 {0}...", CloudDeviceInboxEngine.GetChannelDisplayName(ch))
-                        : string.Format("第 2/3 步：开始上传共 {0} 个分卷至 {1}...", mf.Chunks.Count, CloudDeviceInboxEngine.GetChannelDisplayName(ch)));
+                        : string.Format("第 2/3 步：开始 {0} 线程并发上传共 {1} 个分卷至 {2}...", maxUploadWorkers, mf.Chunks.Count, CloudDeviceInboxEngine.GetChannelDisplayName(ch)));
 
                     long totalBytes = Math.Max(1, mf.TotalBytes);
-                    long uploadedDone = 0;
-                    for (int i = 0; i < mf.Chunks.Count; i++)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        var c = mf.Chunks[i];
-                        string lp = singleMode ? src : Path.Combine(stageDir, c.PartName);
-                        string url, fid, s3k, folderId;
-                        int idx = i;
-                        CloudChunkTransferEngine.UploadPartStreamingEx(ch, appCfg, hubCfg, devCfg, lp, mf.TransferId, days, ct, (sent, ptot) =>
-                        {
-                            long overall = uploadedDone + sent;
-                            int pct = 25 + (int)Math.Min(68, overall * 68 / totalBytes);
-                            SafeUi(() =>
-                            {
-                                _barSend.Value = pct;
-                                _lblSendStatus.Text = singleMode
-                                    ? string.Format("正在直传：{0} ({1}/{2})", c.PartName, FormatUtil.FormatBytes(sent), FormatUtil.FormatBytes(ptot))
-                                    : string.Format("正在上传第 {0}/{1} 卷：{2} ({3}/{4})", idx + 1, mf.Chunks.Count, c.PartName, FormatUtil.FormatBytes(sent), FormatUtil.FormatBytes(ptot));
-                            });
-                        }, out url, out fid, out s3k, out folderId);
+                    long[] partSent = new long[mf.Chunks.Count];
+                    int completedParts = 0;
+                    int nextIdx = -1;
+                    Exception workerErr = null;
+                    object folderLock = new object();
+                    var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    var swUp = Stopwatch.StartNew();
 
-                        c.DownloadUrl = url;
-                        c.FileId = fid;
-                        c.S3Key = s3k;
-                        if (!string.IsNullOrEmpty(folderId)) mf.CloudFolderId = folderId;
-                        uploadedDone += c.Size;
-                        AppendSendLog(singleMode
-                            ? string.Format("  ✔ 原文件已上传完毕（{0}）", FormatUtil.FormatBytes(c.Size))
-                            : string.Format("  ✔ 分卷 {0}/{1} 已上传（{2}）", i + 1, mf.Chunks.Count, FormatUtil.FormatBytes(c.Size)));
+                    var workers = new Thread[maxUploadWorkers];
+                    for (int w = 0; w < maxUploadWorkers; w++)
+                    {
+                        workers[w] = new Thread(() =>
+                        {
+                            try
+                            {
+                                while (true)
+                                {
+                                    linkedCts.Token.ThrowIfCancellationRequested();
+                                    int idx = Interlocked.Increment(ref nextIdx);
+                                    if (idx >= mf.Chunks.Count) break;
+
+                                    var c = mf.Chunks[idx];
+                                    string lp = singleMode ? src : Path.Combine(stageDir, c.PartName);
+                                    string url, fid, s3k, folderId;
+
+                                    CloudChunkTransferEngine.UploadPartStreamingEx(ch, appCfg, hubCfg, devCfg, lp, mf.TransferId, days, linkedCts.Token, (sent, ptot) =>
+                                    {
+                                        Interlocked.Exchange(ref partSent[idx], Math.Min(sent, c.Size));
+                                        long overall = 0;
+                                        for (int k = 0; k < partSent.Length; k++) overall += Interlocked.Read(ref partSent[k]);
+                                        int pct = 25 + (int)Math.Min(68, overall * 68 / totalBytes);
+                                        double secs = Math.Max(0.2, swUp.Elapsed.TotalSeconds);
+                                        string spd = FormatUtil.FormatBytes((long)(overall / secs)) + "/s";
+                                        int doneCnt = Thread.VolatileRead(ref completedParts);
+                                        SafeUi(() =>
+                                        {
+                                            _barSend.Value = pct;
+                                            _lblSendStatus.Text = singleMode
+                                                ? string.Format("正在直传：{0} ({1}/{2} · {3})", c.PartName, FormatUtil.FormatBytes(overall), FormatUtil.FormatBytes(totalBytes), spd)
+                                                : string.Format("并发上传中（已完成 {0}/{1} 卷 · {2}/{3} · {4}）", doneCnt, mf.Chunks.Count, FormatUtil.FormatBytes(overall), FormatUtil.FormatBytes(totalBytes), spd);
+                                        });
+                                    }, out url, out fid, out s3k, out folderId);
+
+                                    Interlocked.Exchange(ref partSent[idx], c.Size);
+                                    c.DownloadUrl = url;
+                                    c.FileId = fid;
+                                    c.S3Key = s3k;
+                                    if (!string.IsNullOrEmpty(folderId))
+                                    {
+                                        lock (folderLock) { if (string.IsNullOrEmpty(mf.CloudFolderId)) mf.CloudFolderId = folderId; }
+                                    }
+                                    int doneNow = Interlocked.Increment(ref completedParts);
+                                    AppendSendLog(singleMode
+                                        ? string.Format("  ✔ 原文件已上传完毕（{0}）", FormatUtil.FormatBytes(c.Size))
+                                        : string.Format("  ✔ 分卷 {0}/{1} 已上传（{2}，总进度 {3}/{4}）", idx + 1, mf.Chunks.Count, FormatUtil.FormatBytes(c.Size), doneNow, mf.Chunks.Count));
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                if (Interlocked.CompareExchange(ref workerErr, ex, null) == null)
+                                {
+                                    try { linkedCts.Cancel(); } catch { }
+                                }
+                            }
+                        }) { IsBackground = true };
+                        workers[w].Start();
                     }
+
+                    for (int w = 0; w < maxUploadWorkers; w++) workers[w].Join();
+                    linkedCts.Dispose();
+                    ct.ThrowIfCancellationRequested();
+                    if (workerErr != null) throw workerErr;
 
                     AppendSendLog("第 3/3 步：正在发布云端收件箱清单（通知对端设备自动拉取）...");
                     SafeUi(() => { _barSend.Value = 95; _lblSendStatus.Text = "正在发布云端收件箱清单..."; });
@@ -858,18 +906,18 @@ namespace ContextToolbox
 
             _chkAutoReceive = new CheckBox
             {
-                Location = new Point(12, 10), Size = new Size(340, 22), Checked = _devCfg.IsAutoReceiveEnabled,
-                Font = UiTheme.FontBold(8.8F), ForeColor = UiTheme.Primary,
-                Text = "后台完全静默自动下载并合并到收件箱（推荐）"
+                Location = new Point(12, 10), Size = new Size(312, 22), Checked = _devCfg.IsAutoReceiveEnabled,
+                Font = UiTheme.FontBold(8.6F), ForeColor = UiTheme.Primary,
+                Text = "后台静默自动下载并合并到收件箱（推荐）"
             };
             _chkDelCloudAfter = new CheckBox
             {
-                Location = new Point(362, 10), Size = new Size(216, 22), Checked = _devCfg.IsDeleteCloudAfterReceive,
+                Location = new Point(328, 10), Size = new Size(242, 22), Checked = _devCfg.IsDeleteCloudAfterReceive,
                 Text = "收完自动清理云端副本（省空间）"
             };
             _chkDelPartsAfter = new CheckBox
             {
-                Location = new Point(584, 10), Size = new Size(128, 22), Checked = _devCfg.DeletePartsAfterMerge,
+                Location = new Point(574, 10), Size = new Size(138, 22), Checked = _devCfg.DeletePartsAfterMerge,
                 Text = "删本地临时分卷"
             };
 
@@ -883,8 +931,8 @@ namespace ContextToolbox
             _cboRecvThreads.Items.AddRange(new object[] { "4 线程", "8 线程", "12 线程", "16 线程" });
             _cboRecvThreads.SelectedIndex = _devCfg.RangeThreads >= 16 ? 3 : (_devCfg.RangeThreads >= 12 ? 2 : (_devCfg.RangeThreads >= 8 ? 1 : 0));
 
-            var lDir = new Label { Location = new Point(12, 68), Size = new Size(76, 20), Text = "收件箱目录:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _txtRecvDir = new TextBox { Location = new Point(90, 65), Size = new Size(462, 24), Text = _devCfg.InboxDir, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            var lDir = new Label { Location = new Point(12, 68), Size = new Size(88, 20), Text = "收件箱目录:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _txtRecvDir = new TextBox { Location = new Point(102, 65), Size = new Size(450, 24), Text = _devCfg.InboxDir, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             var bPickDir = UiTheme.CreateButton("浏览...", 560, 64, 68, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             bPickDir.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             bPickDir.Click += (s, e) => { string d = FolderPicker.PickFolder("选择收件箱目录"); if (!string.IsNullOrEmpty(d)) { _txtRecvDir.Text = d; SaveInboxPrefs(); } };
@@ -1051,26 +1099,35 @@ namespace ContextToolbox
             RenderInboxList();
         }
 
-        void RenderInboxList()
+        static string GetInboxTagTransferId(object tag)
+        {
+            var ci = tag as CloudInboxItem;
+            if (ci != null && ci.Manifest != null) return ci.Manifest.TransferId ?? "";
+            var lr = tag as DeviceInboxLiveRecord;
+            if (lr != null) return lr.TransferId ?? "";
+            return "";
+        }
+
+        void RenderInboxList(bool forceRebuild = false)
         {
             var live = DeviceInboxStatusFile.Load();
             var liveMap = new Dictionary<string, DeviceInboxLiveRecord>(StringComparer.OrdinalIgnoreCase);
             foreach (var r in live.Records)
                 if (r != null && !string.IsNullOrEmpty(r.TransferId)) liveMap[r.TransferId] = r;
 
+            var rows = new List<Tuple<string, string, string, string, string, object>>();
             var shownIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            _lvInbox.BeginUpdate();
-            _lvInbox.Items.Clear();
+            var sigSb = new System.Text.StringBuilder();
 
-            // 1. 先展示云端当前挂起的任务
             foreach (var item in _cloudItems)
             {
                 if (item == null || item.Manifest == null) continue;
                 var mf = item.Manifest;
-                shownIds.Add(mf.TransferId ?? "");
+                string tid = mf.TransferId ?? "";
+                shownIds.Add(tid);
 
                 DeviceInboxLiveRecord lr;
-                liveMap.TryGetValue(mf.TransferId ?? "", out lr);
+                liveMap.TryGetValue(tid, out lr);
 
                 string stText;
                 if (item.IsMine) stText = "📤 本机发出";
@@ -1083,16 +1140,10 @@ namespace ContextToolbox
 
                 string fromStr = (mf.SenderDeviceName ?? "远端") + " · " + CloudDeviceInboxEngine.GetChannelDisplayName(item.Channel);
                 string note = lr != null && !string.IsNullOrEmpty(lr.Message) ? lr.Message : FormatFriendlySeen(mf.CreatedUtc);
-
-                var li = new ListViewItem(stText) { Tag = item };
-                li.SubItems.Add(mf.FileName ?? "");
-                li.SubItems.Add(FormatUtil.FormatBytes(mf.TotalBytes));
-                li.SubItems.Add(fromStr);
-                li.SubItems.Add(note);
-                _lvInbox.Items.Add(li);
+                rows.Add(Tuple.Create(stText, mf.FileName ?? "", FormatUtil.FormatBytes(mf.TotalBytes), fromStr, note, (object)item));
+                sigSb.Append("C|").Append(tid).Append('|').Append(stText).Append('|').Append(note).Append('\n');
             }
 
-            // 2. 再展示后台已接收完成 / 正在进行的本地历史记录（云端已被自动清理的也会显示在这里！）
             foreach (var r in live.Records)
             {
                 if (r == null || string.IsNullOrEmpty(r.TransferId) || shownIds.Contains(r.TransferId)) continue;
@@ -1101,14 +1152,37 @@ namespace ContextToolbox
                     : (r.Status == "merging" ? "🔀 合并校验中"
                     : (r.Status == "idm_queued" ? "🚀 IDM队列中" : "❌ 失败")));
 
-                var li = new ListViewItem(stText) { Tag = r };
-                li.SubItems.Add(r.FileName ?? "");
-                li.SubItems.Add(FormatUtil.FormatBytes(r.TotalBytes));
-                li.SubItems.Add((r.SenderName ?? "远端") + " · " + CloudDeviceInboxEngine.GetChannelDisplayName(r.Channel));
-                li.SubItems.Add(!string.IsNullOrEmpty(r.Message) ? r.Message : FormatFriendlySeen(r.UpdatedUtc));
-                _lvInbox.Items.Add(li);
+                string fromStr = (r.SenderName ?? "远端") + " · " + CloudDeviceInboxEngine.GetChannelDisplayName(r.Channel);
+                string note = !string.IsNullOrEmpty(r.Message) ? r.Message : FormatFriendlySeen(r.UpdatedUtc);
+                rows.Add(Tuple.Create(stText, r.FileName ?? "", FormatUtil.FormatBytes(r.TotalBytes), fromStr, note, (object)r));
+                sigSb.Append("L|").Append(r.TransferId).Append('|').Append(stText).Append('|').Append(note).Append('\n');
             }
 
+            string newSig = sigSb.ToString();
+            if (!forceRebuild && string.Equals(newSig, _lastInboxRenderSig, StringComparison.Ordinal))
+                return;
+            _lastInboxRenderSig = newSig;
+
+            string selTid = _lvInbox.SelectedItems.Count > 0 ? GetInboxTagTransferId(_lvInbox.SelectedItems[0].Tag) : "";
+            int topIdx = _lvInbox.TopItem != null ? _lvInbox.TopItem.Index : -1;
+
+            _lvInbox.BeginUpdate();
+            _lvInbox.Items.Clear();
+            foreach (var row in rows)
+            {
+                var li = new ListViewItem(row.Item1) { Tag = row.Item6 };
+                li.SubItems.Add(row.Item2);
+                li.SubItems.Add(row.Item3);
+                li.SubItems.Add(row.Item4);
+                li.SubItems.Add(row.Item5);
+                if (!string.IsNullOrEmpty(selTid) && string.Equals(GetInboxTagTransferId(row.Item6), selTid, StringComparison.OrdinalIgnoreCase))
+                    li.Selected = true;
+                _lvInbox.Items.Add(li);
+            }
+            if (topIdx >= 0 && topIdx < _lvInbox.Items.Count)
+            {
+                try { _lvInbox.TopItem = _lvInbox.Items[topIdx]; } catch { }
+            }
             _lvInbox.EndUpdate();
         }
 
@@ -1184,9 +1258,24 @@ namespace ContextToolbox
 
         void OnDeleteCloudSelectedClick(object sender, EventArgs e)
         {
-            if (_lvInbox.SelectedItems.Count == 0) return;
+            if (_lvInbox.SelectedItems.Count == 0)
+            {
+                ModernDialog.Show(this, "提示", "请先在列表中选中一条要删除的记录。", ModernDialogType.Info);
+                return;
+            }
             var item = _lvInbox.SelectedItems[0].Tag as CloudInboxItem;
-            if (item == null || item.Manifest == null) return;
+            if (item == null || item.Manifest == null)
+            {
+                var rec = _lvInbox.SelectedItems[0].Tag as DeviceInboxLiveRecord;
+                if (rec == null) return;
+                if (MessageBox.Show(
+                    "「" + rec.FileName + "」当前仅剩本地收件箱记录（云端副本已被自动清理或已不存在）。\n\n是否从本地收件箱列表中移除此记录？（不会删除已落盘到桌面的文件）",
+                    "移除本地记录", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                DeviceInboxStatusFile.RemoveRecord(rec.TransferId);
+                _lblRecvStatus.Text = "✔ 已从本地收件箱列表移除记录：" + rec.FileName;
+                RenderInboxList(true);
+                return;
+            }
             if (MessageBox.Show("确定删除云端任务「" + item.Manifest.FileName + "」及其所有云端分卷吗？", "删除云端副本",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
@@ -1199,6 +1288,7 @@ namespace ContextToolbox
                 try
                 {
                     CloudDeviceInboxEngine.DeleteCloudTransfer(item.Channel, appCfg, hubCfg, devCfg, item);
+                    DeviceInboxStatusFile.RemoveRecord(item.Manifest.TransferId);
                     SafeUi(() => { _lblRecvStatus.Text = "✔ 已清理云端副本。"; RefreshCloudInboxAsync(); });
                 }
                 catch (Exception ex)

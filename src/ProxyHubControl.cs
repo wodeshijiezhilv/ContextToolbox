@@ -150,28 +150,25 @@ namespace ContextToolbox
                 Margin = new Padding(0, 0, 0, 4)
             };
 
-            var btnLaunchAgy = MakeFlowBtn("🚀 代理启动 Antigravity", 162, 30, UiTheme.Primary, Color.White, true);
-            btnLaunchAgy.Click += (s, e) => OnLaunchPreset("Antigravity", ProxyLauncherEngine.FindAntigravityExe(), true, false);
-
-            var btnLaunchOc = MakeFlowBtn("🚀 代理启动 OpenCode", 156, 30, UiTheme.Teal, Color.White, true);
-            btnLaunchOc.Click += (s, e) => OnLaunchPreset("OpenCode", ProxyLauncherEngine.FindOpenCodeExe(), false, true);
-
-            var btnLaunchAny = MakeFlowBtn("📂 选任意 EXE 走代理", 142, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            var btnLaunchAny = MakeFlowBtn("📂 选择 EXE 走代理", 144, 30, UiTheme.Primary, Color.White, true);
             btnLaunchAny.Click += OnLaunchAnyExe;
 
-            var btnStartSubProbe = MakeFlowBtn("⚡ 启动/打开 SubProbe 面板", 184, 30, UiTheme.Success, Color.White, true);
+            var btnProxyApps = MakeFlowBtn("📋 代理程序清单…", 136, 30, UiTheme.TealSoft, UiTheme.Teal, true);
+            btnProxyApps.Click += OnOpenProxyAppsManager;
+
+            var btnStartSubProbe = MakeFlowBtn("⚡ 打开 SubProbe", 136, 30, UiTheme.Success, Color.White, true);
             btnStartSubProbe.Click += OnStartSubProbe;
 
             var btnStopSubProbe = MakeFlowBtn("■ 停用 SubProbe", 114, 30, UiTheme.DangerSoft, UiTheme.Danger, false);
             btnStopSubProbe.Click += (s, e) => { ResourceCenterEngine.StopSubProbeIfRunning(); RefreshProxyAndSubProbeBadge(); };
 
-            var btnCtxMgr = MakeFlowBtn("🧹 系统右键管理", 122, 30, UiTheme.PurpleSoft, UiTheme.Purple, true);
+            var btnCtxMgr = MakeFlowBtn("🧹 右键管理", 98, 30, UiTheme.PurpleSoft, UiTheme.Purple, true);
             btnCtxMgr.Click += OnOpenContextMenuManager;
 
             var btnReDetect = MakeFlowBtn("🔄 重新探测", 94, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             btnReDetect.Click += (s, e) => RefreshProxyAndSubProbeBadge();
 
-            btnFlow.Controls.AddRange(new Control[] { btnLaunchAgy, btnLaunchOc, btnLaunchAny, btnStartSubProbe, btnStopSubProbe, btnCtxMgr, btnReDetect });
+            btnFlow.Controls.AddRange(new Control[] { btnLaunchAny, btnProxyApps, btnStartSubProbe, btnStopSubProbe, btnCtxMgr, btnReDetect });
 
             // Row 2: 策略与 NO_PROXY 行
             var cfgRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 6, RowCount = 1, Margin = new Padding(0, 0, 0, 4) };
@@ -454,22 +451,15 @@ namespace ContextToolbox
             return _resList.SelectedItems.Count > 0 ? (_resList.SelectedItems[0].Tag as ResourcePackageItem) : null;
         }
 
-        void OnLaunchPreset(string appName, string detectedPath, bool isChromium, bool isOpenCode)
+        void OnOpenProxyAppsManager(object sender, EventArgs e)
         {
             SaveHubInputs();
-            string target = detectedPath;
-            if (string.IsNullOrEmpty(target) || !File.Exists(target))
+            using (var dlg = new ProxyAppsManagerForm(_hubCfg))
             {
-                using (var ofd = new OpenFileDialog { Title = "未自动找到 " + appName + "，请手动选择主程序 (.exe)", Filter = "可执行程序 (*.exe;*.lnk)|*.exe;*.lnk|所有文件|*.*" })
-                {
-                    if (ofd.ShowDialog(FindForm()) != DialogResult.OK) return;
-                    target = ofd.FileName;
-                }
+                dlg.ShowDialog(FindForm());
+                _hubCfg = ProxyHubConfig.Load();
+                RefreshProxyAndSubProbeBadge();
             }
-            string msg;
-            bool ok = ProxyLauncherEngine.LaunchWithProxy(target, _hubCfg, out msg, isChromium, isOpenCode);
-            ModernDialog.Show(FindForm(), ok ? (appName + " 已代理启动") : "代理启动失败", msg, ok ? ModernDialogType.Success : ModernDialogType.Warning);
-            RefreshProxyAndSubProbeBadge();
         }
 
         void OnLaunchAnyExe(object sender, EventArgs e)
@@ -478,6 +468,23 @@ namespace ContextToolbox
             using (var ofd = new OpenFileDialog { Title = "选择要强制走当前代理启动的程序 (.exe / .lnk)", Filter = "程序或快捷方式 (*.exe;*.lnk)|*.exe;*.lnk|所有文件|*.*" })
             {
                 if (ofd.ShowDialog(FindForm()) != DialogResult.OK) return;
+                string resolved = ProxyLauncherEngine.ResolveShortcutIfNeeded(ofd.FileName);
+                // 自动将该程序登记到「代理程序清单」（若尚未存在），方便后续一键启动与跨机同步
+                bool exists = _hubCfg.CustomApps.Exists(a => a != null && string.Equals(a.Path, resolved, StringComparison.OrdinalIgnoreCase));
+                if (!exists && !string.IsNullOrEmpty(resolved))
+                {
+                    string nm = Path.GetFileNameWithoutExtension(resolved);
+                    string low = nm.ToLowerInvariant();
+                    _hubCfg.CustomApps.Add(new ProxyAppShortcut
+                    {
+                        Name = nm,
+                        Path = resolved,
+                        IsChromium = low.Contains("antigravity") || low.Contains("code") || low.Contains("cursor") || low.Contains("chrome") || low.Contains("edge") || low.Contains("electron"),
+                        IsOpenCode = low.Contains("opencode")
+                    });
+                    _hubCfg.Save();
+                }
+
                 string msg;
                 bool ok = ProxyLauncherEngine.LaunchWithProxy(ofd.FileName, _hubCfg, out msg);
                 ModernDialog.Show(FindForm(), ok ? "代理启动成功" : "代理启动失败", msg, ok ? ModernDialogType.Success : ModernDialogType.Warning);
@@ -684,6 +691,326 @@ namespace ContextToolbox
                 };
                 dlg.Controls.AddRange(new Control[] { l0, t0, l1, t1, l2, t2, btnOk });
                 if (dlg.ShowDialog(FindForm()) == DialogResult.OK) RefreshAllState(true);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 通用「代理程序清单」管理小面板
+    internal class ProxyAppsManagerForm : Form
+    {
+        readonly ProxyHubConfig _hubCfg;
+        DoubleBufferedListView _lv;
+        Label _lblHint;
+
+        public ProxyAppsManagerForm(ProxyHubConfig hubCfg)
+        {
+            _hubCfg = hubCfg ?? ProxyHubConfig.Load();
+            EnsureSeededApps();
+            BuildUi();
+            RenderList();
+        }
+
+        void EnsureSeededApps()
+        {
+            if (_hubCfg.CustomApps == null) _hubCfg.CustomApps = new List<ProxyAppShortcut>();
+            if (_hubCfg.CustomApps.Count > 0) return;
+            var discovered = ProxyLauncherEngine.DiscoverCommonProxyApps();
+            if (discovered.Count > 0)
+            {
+                _hubCfg.CustomApps.AddRange(discovered);
+                _hubCfg.Save();
+            }
+        }
+
+        void BuildUi()
+        {
+            UiTheme.ApplyFormBase(this);
+            Text = "📋 代理程序清单（所有配置走代理的程序 · 双击行复制路径）";
+            ClientSize = new Size(760, 440);
+            MinimumSize = new Size(640, 380);
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MaximizeBox = true;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterParent;
+
+            var lblTop = new Label
+            {
+                Location = new Point(14, 12),
+                Size = new Size(732, 22),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Font = UiTheme.FontRegular(8.6F),
+                ForeColor = UiTheme.TextSub,
+                Text = "💡 集中管理所有需要走代理启动的程序（随加密云同步跨机带走）；双击任意一行即可直接复制完整程序路径。"
+            };
+
+            _lv = new DoubleBufferedListView
+            {
+                Location = new Point(14, 40),
+                Size = new Size(732, 314),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                View = View.Details,
+                FullRowSelect = true,
+                GridLines = true,
+                BackColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            _lv.Columns.Add("程序名称", 136, HorizontalAlignment.Left);
+            _lv.Columns.Add("可执行路径（双击复制）", 358, HorizontalAlignment.Left);
+            _lv.Columns.Add("模式 / 参数", 142, HorizontalAlignment.Left);
+            _lv.Columns.Add("状态", 74, HorizontalAlignment.Center);
+            _lv.DoubleClick += (s, e) => CopySelectedPath();
+
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("🚀 立即走代理启动", null, (s, e) => LaunchSelected());
+            menu.Items.Add("📋 复制程序路径", null, (s, e) => CopySelectedPath());
+            menu.Items.Add("📂 定位所在文件夹", null, (s, e) => OpenSelectedFolder());
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("✏ 编辑条目…", null, (s, e) => EditSelected());
+            menu.Items.Add("🗑 移除条目", null, (s, e) => RemoveSelected());
+            _lv.ContextMenuStrip = menu;
+
+            _lblHint = new Label
+            {
+                Location = new Point(14, 362),
+                Size = new Size(732, 20),
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                Font = UiTheme.FontRegular(8.4F),
+                ForeColor = UiTheme.Teal,
+                Text = "提示：双击表格行可直接复制路径；点击下方按钮即可走代理启动或增删改。"
+            };
+
+            var btnLaunch = UiTheme.CreateButton("🚀 代理启动选中", 14, 390, 128, 34, UiTheme.Primary, Color.White, true);
+            btnLaunch.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            btnLaunch.Click += (s, e) => LaunchSelected();
+
+            var btnAdd = UiTheme.CreateButton("➕ 添加程序…", 150, 390, 108, 34, UiTheme.TealSoft, UiTheme.Teal, true);
+            btnAdd.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            btnAdd.Click += (s, e) => AddOrEditApp(null);
+
+            var btnEdit = UiTheme.CreateButton("✏ 编辑", 266, 390, 74, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnEdit.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            btnEdit.Click += (s, e) => EditSelected();
+
+            var btnDel = UiTheme.CreateButton("🗑 删除", 348, 390, 74, 34, UiTheme.DangerSoft, UiTheme.Danger, false);
+            btnDel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            btnDel.Click += (s, e) => RemoveSelected();
+
+            var btnCopy = UiTheme.CreateButton("📋 复制路径", 430, 390, 96, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnCopy.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            btnCopy.Click += (s, e) => CopySelectedPath();
+
+            var btnScan = UiTheme.CreateButton("🔍 扫描常见工具", 534, 390, 120, 34, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            btnScan.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            btnScan.Click += (s, e) => ScanCommonApps();
+
+            var btnClose = UiTheme.CreateButton("关闭", 664, 390, 82, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnClose.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            btnClose.Click += (s, e) => Close();
+
+            Controls.AddRange(new Control[] { lblTop, _lv, _lblHint, btnLaunch, btnAdd, btnEdit, btnDel, btnCopy, btnScan, btnClose });
+        }
+
+        ProxyAppShortcut SelectedApp()
+        {
+            if (_lv.SelectedItems.Count == 0) return null;
+            return _lv.SelectedItems[0].Tag as ProxyAppShortcut;
+        }
+
+        void RenderList()
+        {
+            string selPath = SelectedApp() != null ? (SelectedApp().Path ?? "") : "";
+            _lv.BeginUpdate();
+            _lv.Items.Clear();
+            foreach (var app in _hubCfg.CustomApps)
+            {
+                if (app == null) continue;
+                bool ok = !string.IsNullOrEmpty(app.Path) && File.Exists(app.Path);
+                var tags = new List<string>();
+                if (app.IsChromium) tags.Add("Chromium");
+                if (app.IsOpenCode) tags.Add("OpenCode");
+                if (!string.IsNullOrWhiteSpace(app.ExtraArgs)) tags.Add(app.ExtraArgs.Trim());
+                string modeText = tags.Count > 0 ? string.Join(" · ", tags.ToArray()) : "标准环境变量";
+
+                var li = new ListViewItem(string.IsNullOrEmpty(app.Name) ? Path.GetFileNameWithoutExtension(app.Path ?? "") : app.Name) { Tag = app };
+                li.SubItems.Add(app.Path ?? "");
+                li.SubItems.Add(modeText);
+                li.SubItems.Add(ok ? "✔ 就绪" : "⚠ 缺失");
+                li.ForeColor = ok ? UiTheme.TextMain : UiTheme.TextSub;
+                if (!string.IsNullOrEmpty(selPath) && string.Equals(app.Path, selPath, StringComparison.OrdinalIgnoreCase))
+                    li.Selected = true;
+                _lv.Items.Add(li);
+            }
+            _lv.EndUpdate();
+        }
+
+        void CopySelectedPath()
+        {
+            var app = SelectedApp();
+            if (app == null || string.IsNullOrEmpty(app.Path)) return;
+            if (UiTheme.CopyTextSafe(app.Path))
+            {
+                _lblHint.ForeColor = UiTheme.Success;
+                _lblHint.Text = "✔ 已复制程序路径：" + app.Path;
+            }
+        }
+
+        void OpenSelectedFolder()
+        {
+            var app = SelectedApp();
+            if (app == null || string.IsNullOrEmpty(app.Path)) return;
+            try
+            {
+                if (File.Exists(app.Path)) Process.Start("explorer.exe", "/select,\"" + app.Path + "\"");
+                else
+                {
+                    string d = Path.GetDirectoryName(app.Path);
+                    if (!string.IsNullOrEmpty(d) && Directory.Exists(d)) Process.Start("explorer.exe", "\"" + d + "\"");
+                }
+            }
+            catch { }
+        }
+
+        void LaunchSelected()
+        {
+            var app = SelectedApp();
+            if (app == null)
+            {
+                ModernDialog.Show(this, "提示", "请先选中一条要启动的程序。", ModernDialogType.Info);
+                return;
+            }
+            string msg;
+            bool ok = ProxyLauncherEngine.LaunchWithProxy(app.Path, _hubCfg, out msg, app.IsChromium, app.IsOpenCode, app.ExtraArgs);
+            _lblHint.ForeColor = ok ? UiTheme.Success : UiTheme.Danger;
+            _lblHint.Text = ok ? ("✔ 已代理启动：" + app.Name) : ("❌ 启动失败：" + msg);
+            if (!ok) ModernDialog.Show(this, "代理启动失败", msg, ModernDialogType.Warning);
+        }
+
+        void EditSelected()
+        {
+            var app = SelectedApp();
+            if (app == null) { ModernDialog.Show(this, "提示", "请先选中要编辑的程序。", ModernDialogType.Info); return; }
+            AddOrEditApp(app);
+        }
+
+        void RemoveSelected()
+        {
+            var app = SelectedApp();
+            if (app == null) return;
+            if (MessageBox.Show("确定从代理程序清单中移除「" + app.Name + "」吗？（不会删除原程序文件）", "移除确认",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            _hubCfg.CustomApps.Remove(app);
+            _hubCfg.Save();
+            RenderList();
+            _lblHint.ForeColor = UiTheme.TextSub;
+            _lblHint.Text = "已移除：" + app.Name;
+        }
+
+        void ScanCommonApps()
+        {
+            var found = ProxyLauncherEngine.DiscoverCommonProxyApps();
+            int added = 0;
+            foreach (var f in found)
+            {
+                if (!_hubCfg.CustomApps.Exists(a => a != null && string.Equals(a.Path, f.Path, StringComparison.OrdinalIgnoreCase)))
+                {
+                    _hubCfg.CustomApps.Add(f);
+                    added++;
+                }
+            }
+            if (added > 0) _hubCfg.Save();
+            RenderList();
+            _lblHint.ForeColor = added > 0 ? UiTheme.Success : UiTheme.TextSub;
+            _lblHint.Text = added > 0
+                ? string.Format("✔ 新扫描并加入 {0} 个本机程序。", added)
+                : "未发现新的默认工具（可直接点「➕ 添加程序…」加入任意 EXE）。";
+        }
+
+        void AddOrEditApp(ProxyAppShortcut editing)
+        {
+            using (var dlg = new Form())
+            {
+                UiTheme.ApplyFormBase(dlg);
+                dlg.Text = editing == null ? "➕ 添加走代理的程序" : ("✏ 编辑代理程序：" + editing.Name);
+                dlg.ClientSize = new Size(520, 248);
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+
+                var l1 = new Label { Location = new Point(16, 20), Size = new Size(80, 22), Text = "程序名称:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+                var txtName = new TextBox { Location = new Point(100, 18), Size = new Size(402, 24), Text = editing != null ? (editing.Name ?? "") : "" };
+
+                var l2 = new Label { Location = new Point(16, 56), Size = new Size(80, 22), Text = "程序路径:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+                var txtPath = new TextBox { Location = new Point(100, 54), Size = new Size(326, 24), Text = editing != null ? (editing.Path ?? "") : "" };
+                var btnPick = UiTheme.CreateButton("浏览...", 432, 53, 70, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+
+                var l3 = new Label { Location = new Point(16, 92), Size = new Size(80, 22), Text = "附加参数:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+                var txtArgs = new TextBox { Location = new Point(100, 90), Size = new Size(402, 24), Text = editing != null ? (editing.ExtraArgs ?? "") : "" };
+                UiTheme.SetPlaceholder(txtArgs, "可选：额外命令行启动参数");
+
+                var chkChr = new CheckBox { Location = new Point(100, 128), Size = new Size(402, 22), Text = "Chromium / Electron 应用（自动附加 --proxy-server 参数）", Checked = editing != null && editing.IsChromium };
+                var chkOc  = new CheckBox { Location = new Point(100, 156), Size = new Size(402, 22), Text = "OpenCode 应用（启动时自动同步 opencode service env）", Checked = editing != null && editing.IsOpenCode };
+
+                btnPick.Click += (s, e) =>
+                {
+                    using (var ofd = new OpenFileDialog { Title = "选择可执行文件 (.exe / .lnk)", Filter = "程序或快捷方式 (*.exe;*.lnk)|*.exe;*.lnk|所有文件|*.*" })
+                    {
+                        if (ofd.ShowDialog(dlg) != DialogResult.OK) return;
+                        string res = ProxyLauncherEngine.ResolveShortcutIfNeeded(ofd.FileName);
+                        txtPath.Text = res;
+                        if (string.IsNullOrWhiteSpace(txtName.Text))
+                            txtName.Text = Path.GetFileNameWithoutExtension(res);
+                        string low = Path.GetFileName(res).ToLowerInvariant();
+                        chkChr.Checked = low.Contains("antigravity") || low.Contains("code") || low.Contains("cursor") || low.Contains("chrome") || low.Contains("edge") || low.Contains("electron");
+                        chkOc.Checked = low.Contains("opencode");
+                    }
+                };
+
+                var btnCancel = UiTheme.CreateButton("取消", 326, 198, 82, 32, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+                btnCancel.DialogResult = DialogResult.Cancel;
+                var btnOk = UiTheme.CreateButton("💾 保存", 416, 198, 86, 32, UiTheme.Primary, Color.White, true);
+                btnOk.Click += (s, e) =>
+                {
+                    string p = ProxyLauncherEngine.ResolveShortcutIfNeeded((txtPath.Text ?? "").Trim().Trim('"'));
+                    if (string.IsNullOrEmpty(p))
+                    {
+                        ModernDialog.Show(dlg, "提示", "请先填写或浏览选择程序路径。", ModernDialogType.Warning);
+                        return;
+                    }
+                    string nm = (txtName.Text ?? "").Trim();
+                    if (string.IsNullOrEmpty(nm)) nm = Path.GetFileNameWithoutExtension(p);
+
+                    if (editing == null)
+                    {
+                        _hubCfg.CustomApps.Add(new ProxyAppShortcut
+                        {
+                            Name = nm,
+                            Path = p,
+                            ExtraArgs = (txtArgs.Text ?? "").Trim(),
+                            IsChromium = chkChr.Checked,
+                            IsOpenCode = chkOc.Checked
+                        });
+                    }
+                    else
+                    {
+                        editing.Name = nm;
+                        editing.Path = p;
+                        editing.ExtraArgs = (txtArgs.Text ?? "").Trim();
+                        editing.IsChromium = chkChr.Checked;
+                        editing.IsOpenCode = chkOc.Checked;
+                    }
+                    _hubCfg.Save();
+                    dlg.DialogResult = DialogResult.OK;
+                    dlg.Close();
+                };
+
+                dlg.Controls.AddRange(new Control[] { l1, txtName, l2, txtPath, btnPick, l3, txtArgs, chkChr, chkOc, btnCancel, btnOk });
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    RenderList();
+                    _lblHint.ForeColor = UiTheme.Success;
+                    _lblHint.Text = "✔ 代理程序清单已保存。";
+                }
             }
         }
     }

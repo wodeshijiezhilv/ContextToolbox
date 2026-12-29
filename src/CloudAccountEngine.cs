@@ -232,6 +232,14 @@ namespace ContextToolbox
     }
 
     [DataContract]
+    internal class ProviderBrokerEntry
+    {
+        [DataMember(Name = "provider")] public string Provider { get; set; }
+        [DataMember(Name = "broker_url", EmitDefaultValue = false)] public string BrokerUrl { get; set; }
+        public ProviderBrokerEntry Clone() { return (ProviderBrokerEntry)MemberwiseClone(); }
+    }
+
+    [DataContract]
     internal class DirectOAuthAppConfig
     {
         [DataMember(Name = "provider")] public string Provider { get; set; }
@@ -265,6 +273,7 @@ namespace ContextToolbox
     internal class CloudAccountsFile
     {
         [DataMember(Name = "auth_broker_url", EmitDefaultValue = false)] public string AuthBrokerUrl { get; set; }
+        [DataMember(Name = "provider_brokers", EmitDefaultValue = false)] public List<ProviderBrokerEntry> ProviderBrokers { get; set; }
         [DataMember(Name = "webdav_pass", EmitDefaultValue = false)] public string WebDavPassword { get; set; }
         [DataMember(Name = "active_webdav_id", EmitDefaultValue = false)] public string ActiveWebDavId { get; set; }
         [DataMember(Name = "webdav_profiles", EmitDefaultValue = false)] public List<WebDavProfile> WebDavProfiles { get; set; }
@@ -320,6 +329,7 @@ namespace ContextToolbox
                     if (da == null) continue;
                     da.ClientSecret = DpapiHelper.Unprotect(da.ClientSecret);
                 }
+                if (cfg.ProviderBrokers == null) cfg.ProviderBrokers = new List<ProviderBrokerEntry>();
                 if (cfg.WebDavProfiles == null) cfg.WebDavProfiles = new List<WebDavProfile>();
                 foreach (var wp in cfg.WebDavProfiles)
                 {
@@ -338,6 +348,7 @@ namespace ContextToolbox
                 var disk = new CloudAccountsFile
                 {
                     AuthBrokerUrl = string.IsNullOrEmpty(cfg.AuthBrokerUrl) ? DefaultBrokerUrl : cfg.AuthBrokerUrl.Trim().TrimEnd('/'),
+                    ProviderBrokers = new List<ProviderBrokerEntry>(),
                     WebDavPassword = DpapiHelper.Protect(cfg.WebDavPassword),
                     ActiveWebDavId = cfg.ActiveWebDavId,
                     WebDavProfiles = new List<WebDavProfile>(),
@@ -345,6 +356,18 @@ namespace ContextToolbox
                     Accounts = new List<CloudOAuthProfile>(),
                     DirectApps = new List<DirectOAuthAppConfig>()
                 };
+                if (cfg.ProviderBrokers != null)
+                {
+                    foreach (var pb in cfg.ProviderBrokers)
+                    {
+                        if (pb == null || string.IsNullOrEmpty(pb.Provider)) continue;
+                        disk.ProviderBrokers.Add(new ProviderBrokerEntry
+                        {
+                            Provider = pb.Provider.ToLowerInvariant(),
+                            BrokerUrl = (pb.BrokerUrl ?? "").Trim().TrimEnd('/')
+                        });
+                    }
+                }
                 if (cfg.WebDavProfiles != null)
                 {
                     foreach (var wp in cfg.WebDavProfiles)
@@ -424,6 +447,47 @@ namespace ContextToolbox
             {
                 var cfg = Load();
                 cfg.Accounts.RemoveAll(a => a != null && string.Equals(a.Provider, provider, StringComparison.OrdinalIgnoreCase));
+                Save(cfg);
+            }
+        }
+
+        public static string GetBrokerUrl(string provider)
+        {
+            if (string.IsNullOrEmpty(provider)) return "";
+            var cfg = Load();
+            if (cfg.ProviderBrokers != null)
+            {
+                foreach (var pb in cfg.ProviderBrokers)
+                {
+                    if (pb != null && string.Equals(pb.Provider, provider, StringComparison.OrdinalIgnoreCase))
+                        return pb.BrokerUrl ?? "";
+                }
+            }
+            // 向后兼容：仅当该渠道本身曾通过中转绑定并记录了 BrokerUrl，才回退其自有记录，绝不把别家渠道的 Broker 串过来
+            foreach (var a in cfg.Accounts)
+            {
+                if (a != null && string.Equals(a.Provider, provider, StringComparison.OrdinalIgnoreCase) && !a.IsDirectMode)
+                {
+                    if (!string.IsNullOrEmpty(a.BrokerUrl)) return a.BrokerUrl;
+                    if (!string.IsNullOrEmpty(cfg.AuthBrokerUrl)) return cfg.AuthBrokerUrl;
+                }
+            }
+            return "";
+        }
+
+        public static void SaveProviderBrokerUrl(string provider, string brokerUrl)
+        {
+            if (string.IsNullOrEmpty(provider)) return;
+            lock (SyncLock)
+            {
+                var cfg = Load();
+                if (cfg.ProviderBrokers == null) cfg.ProviderBrokers = new List<ProviderBrokerEntry>();
+                cfg.ProviderBrokers.RemoveAll(pb => pb != null && string.Equals(pb.Provider, provider, StringComparison.OrdinalIgnoreCase));
+                cfg.ProviderBrokers.Add(new ProviderBrokerEntry
+                {
+                    Provider = provider.ToLowerInvariant(),
+                    BrokerUrl = (brokerUrl ?? "").Trim().TrimEnd('/')
+                });
                 Save(cfg);
             }
         }
@@ -854,6 +918,34 @@ namespace ContextToolbox
                 try
                 {
                     resp = (HttpWebResponse)req.GetResponse();
+                    int okCode = (int)resp.StatusCode;
+                    if (okCode >= 300 && okCode < 400)
+                    {
+                        string loc = resp.Headers["Location"];
+                        if (string.IsNullOrEmpty(loc)) throw new Exception("HTTP " + okCode + " 重定向缺少目标");
+                        Uri nextUri = new Uri(new Uri(curUrl), loc);
+                        Uri oldUri = new Uri(curUrl);
+                        if (!string.Equals(oldUri.Host, nextUri.Host, StringComparison.OrdinalIgnoreCase)
+                            || (oldUri.Scheme == "https" && nextUri.Scheme == "http"))
+                        {
+                            // 跨源重定向剥离敏感认证头（如 Microsoft Graph /content 302 跳转到 OneDrive CDN）
+                            if (headers != null)
+                            {
+                                var cleaned = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                                foreach (var kv in headers)
+                                    if (!string.Equals(kv.Key, "Authorization", StringComparison.OrdinalIgnoreCase))
+                                        cleaned[kv.Key] = kv.Value;
+                                headers = cleaned;
+                            }
+                        }
+                        if ((okCode == 301 || okCode == 302 || okCode == 303) && !string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase) && !string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
+                        {
+                            method = "GET";
+                            body = null;
+                        }
+                        curUrl = nextUri.ToString();
+                        continue;
+                    }
                     respHeaders = resp.Headers;
                     return ReadStreamCapped(resp.GetResponseStream(), MaxResponseBytes);
                 }
@@ -872,7 +964,6 @@ namespace ContextToolbox
                         if (!string.Equals(oldUri.Host, nextUri.Host, StringComparison.OrdinalIgnoreCase)
                             || (oldUri.Scheme == "https" && nextUri.Scheme == "http"))
                         {
-                            // 跨源重定向剥离敏感认证头，防止 Token 泄露
                             if (headers != null)
                             {
                                 var cleaned = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

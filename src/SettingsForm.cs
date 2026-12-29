@@ -476,15 +476,11 @@ namespace ContextToolbox
         void UpdateFooterTestButton()
         {
             if (_btnTest == null || _tabs == null) return;
+            // Tab 5「配置同步与账号」渠道旁已有内联「🔗 测试」按钮，底栏仅在 Tab 3「云分享(S3)」显示测试按钮，杜绝重复
             if (_tabs.SelectedIndex == 3)
             {
                 _btnTest.Visible = true;
                 _btnTest.Text = "🔗 测试 S3 连接";
-            }
-            else if (_tabs.SelectedIndex == 5)
-            {
-                _btnTest.Visible = true;
-                _btnTest.Text = "🔗 测试当前渠道";
             }
             else
             {

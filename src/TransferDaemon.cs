@@ -589,10 +589,17 @@ namespace ContextToolbox
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+        DateTime _lastCenterToggleUtc = DateTime.MinValue;
+        DateTime _centerLaunchingUntilUtc = DateTime.MinValue;
+
         void ToggleControlCenter()
         {
             const uint WM_CLOSE = 0x0010;
             const int SW_RESTORE = 9;
+            DateTime now = DateTime.UtcNow;
+            if ((now - _lastCenterToggleUtc).TotalMilliseconds < 320) return;
+            _lastCenterToggleUtc = now;
+
             try
             {
                 var found = new List<IntPtr>();
@@ -611,7 +618,7 @@ namespace ContextToolbox
 
                 if (found.Count > 0)
                 {
-                    // 若最小化在任务栏则先还原置顶；若已展开显示则再次按快捷键立即关闭收起（绝不重复多开）
+                    _centerLaunchingUntilUtc = DateTime.MinValue;
                     if (found.Count == 1 && IsIconic(found[0]))
                     {
                         ShowWindow(found[0], SW_RESTORE);
@@ -623,11 +630,19 @@ namespace ContextToolbox
                     }
                     return;
                 }
+
+                // 若首个控制中心进程仍在冷启动建窗中，忽略延迟空窗期内的连续按键，防止弹出多个窗口
+                if (now < _centerLaunchingUntilUtc) return;
+                _centerLaunchingUntilUtc = now.AddSeconds(3.5);
                 LaunchSelf("--center");
             }
             catch
             {
-                LaunchSelf("--center");
+                if (now >= _centerLaunchingUntilUtc)
+                {
+                    _centerLaunchingUntilUtc = now.AddSeconds(3.5);
+                    LaunchSelf("--center");
+                }
             }
         }
 
@@ -2138,11 +2153,10 @@ namespace ContextToolbox
                                 string tid = item.Manifest.TransferId ?? "";
                                 if (string.IsNullOrEmpty(tid)) continue;
 
-                                int fails;
-                                retryCounts.TryGetValue(tid, out fails);
-                                if (fails >= 3) continue;
                                 DateTime notBefore;
                                 if (nextRetryUtc.TryGetValue(tid, out notBefore) && DateTime.UtcNow < notBefore) continue;
+                                int fails;
+                                retryCounts.TryGetValue(tid, out fails);
 
                                 string sender = string.IsNullOrEmpty(item.Manifest.SenderDeviceName) ? "另一台设备" : item.Manifest.SenderDeviceName;
                                 WriteLog(string.Format("[CloudInbox] 发现新直传任务：[{0}] {1} ({2}) 来自 {3}",
@@ -2180,9 +2194,12 @@ namespace ContextToolbox
                                 catch (Exception ex)
                                 {
                                     fails++;
-                                    retryCounts[tid] = fails;
-                                    nextRetryUtc[tid] = DateTime.UtcNow.AddSeconds(60 * fails);
-                                    WriteLog(string.Format("[CloudInbox ERROR] 接收 {0} 失败（第 {1} 次）：{2}", item.Manifest.FileName, fails, ex.Message));
+                                    bool hitCooldown = (fails >= 3);
+                                    int waitSec = hitCooldown ? 300 : (fails == 1 ? 30 : 90);
+                                    // 达到 3 次失败后进入 5 分钟冷却并重置计数，切节点/网络恢复后可自动继续拉取，绝不永久拉黑
+                                    retryCounts[tid] = hitCooldown ? 0 : fails;
+                                    nextRetryUtc[tid] = DateTime.UtcNow.AddSeconds(waitSec);
+                                    WriteLog(string.Format("[CloudInbox ERROR] 接收 {0} 失败（第 {1} 次，{2}s 后自动重试）：{3}", item.Manifest.FileName, fails, waitSec, ex.Message));
                                     DeviceInboxStatusFile.UpsertRecord(new DeviceInboxLiveRecord
                                     {
                                         TransferId = tid,
@@ -2192,13 +2209,13 @@ namespace ContextToolbox
                                         Channel = ch,
                                         Status = "error",
                                         Percent = 0,
-                                        Message = "下载失败（" + fails + "/3）：" + ex.Message
+                                        Message = (hitCooldown ? "网络波动，5 分钟后自动重试（也可手动重下）：" : string.Format("下载失败（{0}/3，{1}秒后重试）：", fails, waitSec)) + ex.Message
                                     });
-                                    if (fails == 1 || fails >= 3)
+                                    if (fails == 1 || hitCooldown)
                                     {
-                                        ShowBalloon("⚠ 设备直传自动接收异常",
+                                        ShowBalloon("⚠ 设备直传自动接收受网络波动中断",
                                             item.Manifest.FileName + "\n原因：" + ex.Message +
-                                            (fails < 3 ? "\n1 分钟后将自动重试，也可打开「云端收件箱」查看。" : "\n已重试 3 次失败，请在「云端收件箱」手动重试。"),
+                                            (hitCooldown ? "\n网络恢复后 5 分钟内会自动重试，或打开「云端收件箱」立即手动重下。" : "\n30 秒后将自动重试。"),
                                             ToolTipIcon.Warning);
                                     }
                                 }
