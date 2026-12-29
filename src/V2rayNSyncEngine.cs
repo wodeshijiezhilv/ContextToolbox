@@ -27,6 +27,21 @@ namespace ContextToolbox
     internal static class V2rayNSyncEngine
     {
         public const string DefaultS3Key = "context-toolbox-backups/toolbox_full_sync.enc";
+        public const string S3BackupPrefix = "context-toolbox-backups/";
+
+        public static string MakeBackupFileName()
+        {
+            string host = (Environment.MachineName ?? "PC").Trim();
+            var sb = new StringBuilder();
+            foreach (char ch in host)
+            {
+                if (char.IsLetterOrDigit(ch) || ch == '-' || ch == '_') sb.Append(ch);
+            }
+            string cleanHost = sb.Length > 0 ? sb.ToString() : "PC";
+            if (cleanHost.Length > 20) cleanHost = cleanHost.Substring(0, 20);
+            return string.Format("ContextToolbox_backup_{0}_{1}.zip.enc",
+                DateTime.Now.ToString("yyyyMMdd_HHmmss"), cleanHost);
+        }
 
         /// <summary>
         /// 使用系统内置 winsqlite3.dll 执行在线安全快照，若失败则降级为只读流拷贝。
@@ -199,82 +214,261 @@ namespace ContextToolbox
             }
         }
 
+        public static List<CloudBackupEntry> ListBackups(AppConfig appCfg, ProxyHubConfig hubCfg, string webDavPass)
+        {
+            string ch = (hubCfg.SyncChannel ?? "s3").ToLowerInvariant();
+            if (ch == "onedrive") return CloudBackupProviders.OneDriveList(hubCfg);
+            if (ch == "gdrive") return CloudBackupProviders.GDriveList(hubCfg);
+            if (ch == "baidu") return CloudBackupProviders.BaiduList(hubCfg);
+            if (ch == "dropbox") return CloudBackupProviders.DropboxList(hubCfg);
+            if (ch == "webdav") return CloudBackupProviders.WebDavList(hubCfg.WebDavUrl, hubCfg.WebDavUser, webDavPass);
+
+            if (ch == "local")
+            {
+                var list = new List<CloudBackupEntry>();
+                string path = (hubCfg.LocalSyncFile ?? "").Trim();
+                if (string.IsNullOrEmpty(path)) return list;
+                if (File.Exists(path))
+                {
+                    var fi = new FileInfo(path);
+                    list.Add(new CloudBackupEntry { Name = fi.Name, Size = fi.Length, UploadedAt = fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss"), RemotePath = fi.FullName });
+                }
+                else if (Directory.Exists(path))
+                {
+                    foreach (string f in Directory.GetFiles(path, "*.enc"))
+                    {
+                        var fi = new FileInfo(f);
+                        list.Add(new CloudBackupEntry { Name = fi.Name, Size = fi.Length, UploadedAt = fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss"), RemotePath = fi.FullName });
+                    }
+                    list.Sort((a, b) => string.Compare(b.Name, a.Name, StringComparison.OrdinalIgnoreCase));
+                }
+                return list;
+            }
+
+            // S3
+            if (appCfg == null || !appCfg.HasCloudCredentials())
+                throw new Exception("尚未配置 S3 云端凭证（可在统一设置中配置，或切换为 OneDrive / 百度网盘 / WebDAV）");
+            var s3 = new S3Client(appCfg);
+            var objs = s3.ListObjects(CancellationToken.None);
+            var s3List = new List<CloudBackupEntry>();
+            foreach (var o in objs)
+            {
+                if (o == null || string.IsNullOrEmpty(o.Key) || !o.Key.StartsWith(S3BackupPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                string name = o.Key.Substring(S3BackupPrefix.Length);
+                if (!CloudBackupProviders.IsBackupFileName(name)) continue;
+                s3List.Add(new CloudBackupEntry
+                {
+                    Name = name,
+                    Size = o.Size,
+                    UploadedAt = o.LastModifiedUtc != DateTime.MinValue ? o.LastModifiedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "",
+                    RemotePath = o.Key
+                });
+            }
+            s3List.Sort((a, b) => string.Compare(b.Name, a.Name, StringComparison.OrdinalIgnoreCase));
+            return s3List;
+        }
+
+        public static void DeleteBackup(AppConfig appCfg, ProxyHubConfig hubCfg, string webDavPass, CloudBackupEntry entry)
+        {
+            if (entry == null) return;
+            string ch = (hubCfg.SyncChannel ?? "s3").ToLowerInvariant();
+            if (ch == "onedrive") CloudBackupProviders.OneDriveDelete(hubCfg, entry);
+            else if (ch == "gdrive") CloudBackupProviders.GDriveDelete(hubCfg, entry);
+            else if (ch == "baidu") CloudBackupProviders.BaiduDelete(hubCfg, entry);
+            else if (ch == "dropbox") CloudBackupProviders.DropboxDelete(hubCfg, entry);
+            else if (ch == "webdav") CloudBackupProviders.WebDavDelete(hubCfg.WebDavUrl, hubCfg.WebDavUser, webDavPass, entry);
+            else if (ch == "local")
+            {
+                if (!string.IsNullOrEmpty(entry.RemotePath) && File.Exists(entry.RemotePath))
+                    File.Delete(entry.RemotePath);
+            }
+            else
+            {
+                if (appCfg == null || !appCfg.HasCloudCredentials()) throw new Exception("尚未配置 S3 云端凭证");
+                new S3Client(appCfg).DeleteObject(entry.RemotePath ?? (S3BackupPrefix + entry.Name), CancellationToken.None);
+            }
+        }
+
         public static void PushBackup(AppConfig appCfg, ProxyHubConfig hubCfg, string password, string webDavPass, SyncScopeOptions scope, out string resultMsg)
         {
             string summary;
             byte[] encBytes = CreateEncryptedSnapshot(hubCfg, password, scope, out summary);
+            CloudAccountStore.SaveSyncCredentials(null, webDavPass, password);
+
             string ch = (hubCfg.SyncChannel ?? "s3").ToLowerInvariant();
+            string fileName = MakeBackupFileName();
 
             if (ch == "local")
             {
                 string path = (hubCfg.LocalSyncFile ?? "").Trim();
-                if (string.IsNullOrEmpty(path)) throw new Exception("请指定本地/OneDrive 加密备份文件路径");
-                string dir = Path.GetDirectoryName(path);
+                if (string.IsNullOrEmpty(path)) throw new Exception("请指定本地/OneDrive 加密备份文件路径或目录");
+                string target = Directory.Exists(path) ? Path.Combine(path, fileName) : path;
+                string dir = Path.GetDirectoryName(target);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllBytes(path, encBytes);
-                resultMsg = "已导出加密快照至：" + path + "\n" + summary;
-                AuditLedgerStore.Record("cloud_sync", "backup", "local", path, "enc", "", "", "ok", summary);
+                File.WriteAllBytes(target, encBytes);
+                resultMsg = "已导出加密快照至：" + target + "\n" + summary;
+                AuditLedgerStore.Record("cloud_sync", "backup", "local", target, "enc", "", "", "ok", summary);
                 return;
             }
 
+            if (ch == "onedrive")
+            {
+                CloudBackupProviders.OneDriveUpload(hubCfg, fileName, encBytes);
+                resultMsg = "已加密上传至 OneDrive：" + fileName + "\n" + summary;
+                AuditLedgerStore.Record("cloud_sync", "backup", "onedrive", fileName, "enc", "", "", "ok", summary);
+                return;
+            }
+            if (ch == "gdrive")
+            {
+                CloudBackupProviders.GDriveUpload(hubCfg, fileName, encBytes);
+                resultMsg = "已加密上传至 Google Drive：" + fileName + "\n" + summary;
+                AuditLedgerStore.Record("cloud_sync", "backup", "gdrive", fileName, "enc", "", "", "ok", summary);
+                return;
+            }
+            if (ch == "baidu")
+            {
+                CloudBackupProviders.BaiduUpload(hubCfg, fileName, encBytes);
+                resultMsg = "已加密上传至百度网盘：" + fileName + "\n" + summary;
+                AuditLedgerStore.Record("cloud_sync", "backup", "baidu", fileName, "enc", "", "", "ok", summary);
+                return;
+            }
+            if (ch == "dropbox")
+            {
+                CloudBackupProviders.DropboxUpload(hubCfg, fileName, encBytes);
+                resultMsg = "已加密上传至 Dropbox：" + fileName + "\n" + summary;
+                AuditLedgerStore.Record("cloud_sync", "backup", "dropbox", fileName, "enc", "", "", "ok", summary);
+                return;
+            }
             if (ch == "webdav")
             {
                 string url = (hubCfg.WebDavUrl ?? "").Trim();
-                if (string.IsNullOrEmpty(url)) throw new Exception("请先填写 WebDAV 文件直链（如 https://dav.jianguoyun.com/dav/toolbox_sync.enc）");
-                WebDavPut(url, hubCfg.WebDavUser, webDavPass, encBytes);
-                resultMsg = "已加密上传至 WebDAV：" + url + "\n" + summary;
+                if (string.IsNullOrEmpty(url)) throw new Exception("请先填写 WebDAV 目录或文件地址（如 https://dav.jianguoyun.com/dav/ContextToolbox/）");
+                if (url.EndsWith(".enc", StringComparison.OrdinalIgnoreCase))
+                    CloudBackupProviders.WebDavUpload(url, hubCfg.WebDavUser, webDavPass, Path.GetFileName(new Uri(url).AbsolutePath), encBytes);
+                else
+                    CloudBackupProviders.WebDavUpload(url, hubCfg.WebDavUser, webDavPass, fileName, encBytes);
+                resultMsg = "已加密上传至 WebDAV：" + fileName + "\n" + summary;
                 AuditLedgerStore.Record("cloud_sync", "backup", "webdav", url, "enc", "", "", "ok", summary);
                 return;
             }
 
             // 默认：S3（Altare / Cloudflare R2 / 甲骨文 / AWS）
             if (appCfg == null || !appCfg.HasCloudCredentials())
-                throw new Exception("尚未配置 S3 云端凭证（可在统一设置中配置，或切换为 WebDAV / 本地 OneDrive 同步）");
+                throw new Exception("尚未配置 S3 云端凭证（可在统一设置中配置，或切换为 OneDrive / 百度网盘 / WebDAV）");
 
+            string s3Key = S3BackupPrefix + fileName;
             var s3 = new S3Client(appCfg);
-            var resp = s3.RequestWithRetry("PUT", DefaultS3Key, null, encBytes, "application/octet-stream", null, null, CancellationToken.None, null, null);
+            var resp = s3.RequestWithRetry("PUT", s3Key, null, encBytes, "application/octet-stream", null, null, CancellationToken.None, null, null);
             if (resp.StatusCode < 200 || resp.StatusCode >= 300)
                 throw new Exception(string.Format("S3 上传失败 HTTP {0}: {1}", resp.StatusCode, resp.BodyText));
-            resultMsg = string.Format("已加密上传至 {0} ({1})：{2}\n{3}", appCfg.ProviderShortName, appCfg.Bucket, DefaultS3Key, summary);
-            AuditLedgerStore.Record("cloud_sync", "backup", appCfg.ProviderShortName, DefaultS3Key, "s3", "", "", "ok", summary);
+            resultMsg = string.Format("已加密上传至 {0} ({1})：{2}\n{3}", appCfg.ProviderShortName, appCfg.Bucket, s3Key, summary);
+            AuditLedgerStore.Record("cloud_sync", "backup", appCfg.ProviderShortName, s3Key, "s3", "", "", "ok", summary);
         }
 
         public static void PullAndRestore(AppConfig appCfg, ProxyHubConfig hubCfg, string password, string webDavPass, SyncScopeOptions scope, bool closeV2rayNIfRunning, out string resultMsg)
         {
+            PullAndRestoreEntry(appCfg, hubCfg, password, webDavPass, null, scope, closeV2rayNIfRunning, out resultMsg);
+        }
+
+        public static void PullAndRestoreEntry(AppConfig appCfg, ProxyHubConfig hubCfg, string password, string webDavPass, CloudBackupEntry targetEntry, SyncScopeOptions scope, bool closeV2rayNIfRunning, out string resultMsg)
+        {
             if (scope == null) scope = new SyncScopeOptions();
             if (string.IsNullOrEmpty(password)) throw new Exception("请输入解密口令");
+            CloudAccountStore.SaveSyncCredentials(null, webDavPass, password);
+
             string ch = (hubCfg.SyncChannel ?? "s3").ToLowerInvariant();
-            byte[] encBytes;
+            byte[] encBytes = null;
+            string pickedName = targetEntry != null ? targetEntry.Name : "";
 
             if (ch == "local")
             {
-                string path = (hubCfg.LocalSyncFile ?? "").Trim();
+                string path = targetEntry != null && !string.IsNullOrEmpty(targetEntry.RemotePath) ? targetEntry.RemotePath : (hubCfg.LocalSyncFile ?? "").Trim();
+                if (Directory.Exists(path))
+                {
+                    var items = ListBackups(appCfg, hubCfg, webDavPass);
+                    if (items.Count == 0) throw new Exception("本地同步目录中找不到 .enc 备份文件：" + path);
+                    path = items[0].RemotePath;
+                    pickedName = items[0].Name;
+                }
                 if (!File.Exists(path)) throw new Exception("找不到本地加密备份文件：" + path);
                 encBytes = File.ReadAllBytes(path);
+            }
+            else if (ch == "onedrive" || ch == "gdrive" || ch == "baidu" || ch == "dropbox")
+            {
+                var entry = targetEntry;
+                if (entry == null)
+                {
+                    var list = ListBackups(appCfg, hubCfg, webDavPass);
+                    if (list.Count == 0) throw new Exception(CloudAuthClient.GetProviderLabel(ch) + " 中尚无备份文件，请先执行一次上传备份。");
+                    entry = list[0];
+                }
+                pickedName = entry.Name;
+                if (ch == "onedrive") encBytes = CloudBackupProviders.OneDriveDownload(hubCfg, entry);
+                else if (ch == "gdrive") encBytes = CloudBackupProviders.GDriveDownload(hubCfg, entry);
+                else if (ch == "baidu") encBytes = CloudBackupProviders.BaiduDownload(hubCfg, entry);
+                else encBytes = CloudBackupProviders.DropboxDownload(hubCfg, entry);
             }
             else if (ch == "webdav")
             {
                 string url = (hubCfg.WebDavUrl ?? "").Trim();
-                if (string.IsNullOrEmpty(url)) throw new Exception("请填写 WebDAV 文件地址");
-                encBytes = WebDavGet(url, hubCfg.WebDavUser, webDavPass);
+                if (string.IsNullOrEmpty(url)) throw new Exception("请填写 WebDAV 文件或目录地址");
+                if (targetEntry != null)
+                {
+                    pickedName = targetEntry.Name;
+                    encBytes = CloudBackupProviders.WebDavDownload(url, hubCfg.WebDavUser, webDavPass, targetEntry);
+                }
+                else if (url.EndsWith(".enc", StringComparison.OrdinalIgnoreCase))
+                {
+                    encBytes = WebDavGet(url, hubCfg.WebDavUser, webDavPass);
+                }
+                else
+                {
+                    var list = CloudBackupProviders.WebDavList(url, hubCfg.WebDavUser, webDavPass);
+                    if (list.Count == 0) throw new Exception("WebDAV 目录中未找到备份文件");
+                    pickedName = list[0].Name;
+                    encBytes = CloudBackupProviders.WebDavDownload(url, hubCfg.WebDavUser, webDavPass, list[0]);
+                }
             }
             else
             {
                 if (appCfg == null || !appCfg.HasCloudCredentials())
                     throw new Exception("尚未配置 S3 云端凭证");
                 var s3 = new S3Client(appCfg);
-                var resp = s3.RequestWithRetry("GET", DefaultS3Key, null, null, null, null, null, CancellationToken.None, null, null);
-                // 兼容旧版备份 Key
-                if (resp.StatusCode == 404)
-                    resp = s3.RequestWithRetry("GET", "context-toolbox-backups/v2rayn_subprobe_sync.enc", null, null, null, null, null, CancellationToken.None, null, null);
-                if (resp.StatusCode < 200 || resp.StatusCode >= 300)
-                    throw new Exception(string.Format("S3 下载失败 HTTP {0}（请确认已先执行过上传备份）", resp.StatusCode));
-                encBytes = resp.Body;
+                if (targetEntry != null && !string.IsNullOrEmpty(targetEntry.RemotePath))
+                {
+                    pickedName = targetEntry.Name;
+                    var resp = s3.RequestWithRetry("GET", targetEntry.RemotePath, null, null, null, null, null, CancellationToken.None, null, null);
+                    if (resp.StatusCode < 200 || resp.StatusCode >= 300) throw new Exception("S3 下载失败 HTTP " + resp.StatusCode);
+                    encBytes = resp.Body;
+                }
+                else
+                {
+                    var list = ListBackups(appCfg, hubCfg, webDavPass);
+                    string keyToGet = list.Count > 0 ? list[0].RemotePath : DefaultS3Key;
+                    pickedName = list.Count > 0 ? list[0].Name : DefaultS3Key;
+                    var resp = s3.RequestWithRetry("GET", keyToGet, null, null, null, null, null, CancellationToken.None, null, null);
+                    if (resp.StatusCode == 404)
+                        resp = s3.RequestWithRetry("GET", "context-toolbox-backups/v2rayn_subprobe_sync.enc", null, null, null, null, null, CancellationToken.None, null, null);
+                    if (resp.StatusCode < 200 || resp.StatusCode >= 300)
+                        throw new Exception(string.Format("S3 下载失败 HTTP {0}（请确认已先执行过上传备份）", resp.StatusCode));
+                    encBytes = resp.Body;
+                }
             }
 
             byte[] plainZip = ConfigCrypto.DecryptBytes(encBytes, password);
             if (plainZip == null || plainZip.Length < 4)
                 throw new Exception("解密失败：口令错误或备份文件已损坏");
+
+            // 覆盖前自动在 backups 目录保留一份本机配置回滚点
+            try
+            {
+                string bakDir = AppPaths.IsPortableMode ? Path.Combine(AppPaths.PortableRoot, "backups") : Path.Combine(AppPaths.AppDataDir, "backups");
+                Directory.CreateDirectory(bakDir);
+                string preSummary;
+                byte[] preSnap = CreateEncryptedSnapshot(hubCfg, password, scope, out preSummary);
+                File.WriteAllBytes(Path.Combine(bakDir, "pre_restore_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".zip.enc"), preSnap);
+            }
+            catch { }
 
             if (scope.IncludeV2rayN && closeV2rayNIfRunning)
             {

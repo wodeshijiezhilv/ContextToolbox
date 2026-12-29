@@ -337,6 +337,11 @@ namespace ContextToolbox
         [DataMember(Name = "auto_close")] public bool AutoClose { get; set; }
         [DataMember(Name = "auto_close_sec")] public int AutoCloseSec { get; set; }
 
+        // GitHub 自动更新偏好
+        [DataMember(Name = "auto_check_updates", EmitDefaultValue = false)] public bool? AutoCheckUpdates { get; set; }
+        [DataMember(Name = "last_update_check_unix", EmitDefaultValue = false)] public long LastUpdateCheckUnix { get; set; }
+        [DataMember(Name = "skipped_update_version", EmitDefaultValue = false)] public string SkippedUpdateVersion { get; set; }
+
         public void Normalize()
         {
             if (!Initialized)
@@ -432,6 +437,7 @@ namespace ContextToolbox
             if (ParallelParts < 2 || ParallelParts > 8) ParallelParts = 4;
             if (string.IsNullOrEmpty(FfmpegPreset)) FfmpegPreset = "balanced";
             if (AutoCloseSec <= 0 || AutoCloseSec > 60) AutoCloseSec = 3;
+            if (!AutoCheckUpdates.HasValue) AutoCheckUpdates = true;
             if (FfmpegPath != null) FfmpegPath = FfmpegPath.Trim();
         }
 
@@ -731,6 +737,97 @@ namespace ContextToolbox
             return !string.IsNullOrEmpty(Bucket)
                 && !string.IsNullOrEmpty(AccessKey)
                 && !string.IsNullOrEmpty(SecretKey);
+        }
+
+        public bool HasAnyCloudProfile()
+        {
+            if (HasCloudCredentials()) return true;
+            if (ProviderProfiles != null)
+            {
+                foreach (var p in ProviderProfiles.Values)
+                {
+                    if (p != null && !string.IsNullOrEmpty(p.Bucket)
+                        && !string.IsNullOrEmpty(p.AccessKey) && !string.IsNullOrEmpty(p.SecretKey))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 从解密后的 UTF-8 SecretConfigFile JSON 导入全部云商档案与顶层凭据。
+        /// </summary>
+        public bool ImportSecretFromBytes(byte[] utf8Bytes)
+        {
+            var sec = DeserializeSecret(utf8Bytes);
+            if (sec == null) return false;
+
+            var importedProfiles = new Dictionary<string, CloudProviderProfile>(StringComparer.OrdinalIgnoreCase);
+            if (sec.Profiles != null)
+            {
+                foreach (var prof in sec.Profiles)
+                {
+                    if (prof != null && !string.IsNullOrEmpty(prof.ProviderId)
+                        && !string.IsNullOrEmpty(prof.Bucket) && !string.IsNullOrEmpty(prof.AccessKey))
+                        importedProfiles[prof.ProviderId.ToLowerInvariant()] = prof.Clone();
+                }
+            }
+
+            bool hasTop = !string.IsNullOrEmpty(sec.Bucket) && !string.IsNullOrEmpty(sec.AccessKey);
+            if (!hasTop && importedProfiles.Count == 0) return false;
+
+            if (ProviderProfiles == null) ProviderProfiles = new Dictionary<string, CloudProviderProfile>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in importedProfiles)
+                ProviderProfiles[kv.Key] = kv.Value.Clone();
+
+            string activeId = (CloudProvider ?? "altare").ToLowerInvariant();
+            if (hasTop)
+            {
+                Bucket = sec.Bucket;
+                AccessKey = sec.AccessKey;
+                SecretKey = sec.SecretKey;
+                if (!string.IsNullOrEmpty(sec.Endpoint)) Endpoint = sec.Endpoint;
+                if (!string.IsNullOrEmpty(sec.Region)) Region = sec.Region;
+                if (sec.DefaultDays >= 0) DefaultDays = sec.DefaultDays;
+
+                // 若顶级凭据匹配多云商档案中的某一家，则同步对齐活跃云商与参数
+                string matchedId = null;
+                foreach (var kv in importedProfiles)
+                {
+                    if (string.Equals(kv.Value.Bucket, sec.Bucket, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(kv.Value.AccessKey, sec.AccessKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchedId = kv.Key;
+                        break;
+                    }
+                }
+                if (!string.IsNullOrEmpty(matchedId))
+                {
+                    CloudProvider = matchedId;
+                    ApplyProfile(importedProfiles[matchedId], CloudProviders.Get(matchedId));
+                }
+                else
+                {
+                    ProviderProfiles[activeId] = SnapshotCurrentProfile();
+                }
+            }
+            else
+            {
+                CloudProviderProfile pick = null;
+                if (importedProfiles.TryGetValue(activeId, out pick) && pick != null)
+                    ApplyProfile(pick, CloudProviders.Get(activeId));
+                else
+                {
+                    foreach (var kv in importedProfiles)
+                    {
+                        CloudProvider = kv.Key;
+                        ApplyProfile(kv.Value, CloudProviders.Get(kv.Key));
+                        break;
+                    }
+                }
+            }
+            Normalize();
+            return true;
         }
 
         public AppConfig Clone()

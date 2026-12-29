@@ -1,4 +1,4 @@
-// TransferDaemon.cs
+﻿// TransferDaemon.cs
 // 统一单托盘守护进程 + 双泳道任务队列引擎（LocalLane 本地磁盘泳道 + CloudLane 云端上传泳道）
 // 特性：
 //   - 一个系统托盘图标统一接管：FastCopy 全局热键 (Alt+C/X/V) + 本地极速队列 + Altare 云端压缩上传队列

@@ -20,10 +20,14 @@ namespace ContextToolbox
         readonly string _initialMode;
 
         // 顶部统一状态栏
+        Panel _topBar;
         Label _lblDaemonBadge;
         Label _lblBucketBadge;
         Button _btnStartDaemon;
+        Button _btnAccountSync;
+        Button _btnCheckUpdate;
         Button _btnSettings;
+        readonly bool _justUpgraded;
 
         TabControl _tabs;
         TabPage _tabOverview, _tabQueue, _tabCloud, _tabHistory, _tabTools, _tabProxyHub;
@@ -94,9 +98,13 @@ namespace ContextToolbox
             : this(cfg, initialTabIndex == 1 ? "cloud" : "queue") { }
 
         public MainCenterForm(AppConfig cfg, string initialMode)
+            : this(cfg, initialMode, false) { }
+
+        public MainCenterForm(AppConfig cfg, string initialMode, bool justUpgraded)
         {
             _cfg = cfg ?? AppConfig.LoadUnified();
             _initialMode = (initialMode ?? "center").ToLowerInvariant();
+            _justUpgraded = justUpgraded;
             InitializeUi();
             Shown += (s, e) =>
             {
@@ -113,10 +121,32 @@ namespace ContextToolbox
                     _tabs.SelectedTab = _tabOverview;
 
                 PollQueueOnce();
+                LayoutTopBar();
                 _pollTimer.Start();
                 if (_cfg.Settings.EnableAltare && _cfg.HasCloudCredentials()) RefreshCloudListAsync();
                 if (_cfg.Settings.EnableFastCopy) RefreshLocalHistoryAsync();
                 RefreshModuleSummary();
+
+                if (_justUpgraded)
+                {
+                    ModernDialog.Show(this, "无损升级完成",
+                        string.Format("右键菜单工具箱已无损升级至 v{0}！\n\n全部本机设置、S3 / OAuth 账号密钥、SQLite 台账与已下载组件均已完整保留。",
+                            AppVersionInfo.Version),
+                        ModernDialogType.Success);
+                }
+                else
+                {
+                    bool autoUpd = !_cfg.Settings.AutoCheckUpdates.HasValue || _cfg.Settings.AutoCheckUpdates.Value;
+                    long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    if (autoUpd && nowUnix - _cfg.Settings.LastUpdateCheckUnix >= 86400)
+                    {
+                        ThreadPool.QueueUserWorkItem(_ =>
+                        {
+                            Thread.Sleep(2500);
+                            if (!IsDisposed && IsHandleCreated) AutoUpdateEngine.CheckAndShowDialog(this, true);
+                        });
+                    }
+                }
             };
         }
 
@@ -125,7 +155,7 @@ namespace ContextToolbox
             SuspendLayout();
             DoubleBuffered = true;
             UiTheme.ApplyFormBase(this);
-            Text = "右键菜单工具箱 — 统一控制中心（FastCopy · S3 云存储 · Unlocker · 代理中心）";
+            Text = string.Format("右键菜单工具箱 v{0} — 统一控制中心（FastCopy · S3 云存储 · Unlocker · 代理中心）", AppVersionInfo.Version);
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(980, 660);
             ClientSize = new Size(1060, 720);
@@ -138,21 +168,21 @@ namespace ContextToolbox
                 try { if (_cloudCts != null) _cloudCts.Cancel(); } catch { }
             };
 
-            // 顶部统一标题条
-            var topBar = new Panel
+            // 顶部统一标题条（右侧按钮动态排版 + 自动压缩徽标宽度，防止 980px 窄宽重叠）
+            _topBar = new Panel
             {
                 Location = new Point(14, 12),
                 Size = new Size(1032, 54),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 BackColor = UiTheme.CardBg
             };
-            topBar.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, topBar.ClientRectangle, UiTheme.CardBorder, 6);
-            topBar.Resize += (s, e) => topBar.Invalidate();
+            _topBar.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, _topBar.ClientRectangle, UiTheme.CardBorder, 6);
+            _topBar.Resize += (s, e) => { _topBar.Invalidate(); LayoutTopBar(); };
 
             var lblApp = new Label
             {
                 Location = new Point(16, 14),
-                Size = new Size(210, 24),
+                Size = new Size(208, 24),
                 Font = UiTheme.FontBold(11.5F),
                 ForeColor = UiTheme.Primary,
                 Text = "🧰 右键菜单工具箱"
@@ -160,8 +190,8 @@ namespace ContextToolbox
 
             _lblDaemonBadge = new Label
             {
-                Location = new Point(232, 16),
-                Size = new Size(164, 22),
+                Location = new Point(228, 16),
+                Size = new Size(160, 22),
                 Font = UiTheme.FontRegular(8.4F),
                 BackColor = UiTheme.SuccessSoft,
                 ForeColor = UiTheme.Success,
@@ -171,27 +201,41 @@ namespace ContextToolbox
 
             _lblBucketBadge = new Label
             {
-                Location = new Point(404, 16),
-                Size = new Size(276, 22),
+                Location = new Point(394, 16),
+                Size = new Size(250, 22),
                 Font = UiTheme.FontRegular(8.4F),
                 BackColor = UiTheme.PrimarySoft,
                 ForeColor = UiTheme.Primary,
                 TextAlign = ContentAlignment.MiddleCenter,
+                AutoEllipsis = true,
                 Cursor = Cursors.Hand,
                 Text = ""
             };
             _lblBucketBadge.Click += (s, e) => { if (_tabs.TabPages.Contains(_tabCloud)) _tabs.SelectedTab = _tabCloud; };
 
-            _btnStartDaemon = UiTheme.CreateButton("▶ 启动托盘守护", 800, 12, 118, 30, UiTheme.SuccessSoft, UiTheme.Success, true);
-            _btnStartDaemon.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnAccountSync = UiTheme.CreateButton("🔑 账号与同步", 650, 12, 112, 30, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            _btnAccountSync.Click += (s, e) => OpenSettingsAtTab(5);
+
+            _btnCheckUpdate = UiTheme.CreateButton("🔄 检查更新", 768, 12, 92, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnCheckUpdate.Click += (s, e) =>
+            {
+                _btnCheckUpdate.Enabled = false;
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try { AutoUpdateEngine.CheckAndShowDialog(this, false); }
+                    finally { if (!IsDisposed && IsHandleCreated) UiInvoke(() => _btnCheckUpdate.Enabled = true); }
+                });
+            };
+
+            _btnStartDaemon = UiTheme.CreateButton("▶ 启动守护", 866, 12, 86, 30, UiTheme.SuccessSoft, UiTheme.Success, true);
             _btnStartDaemon.Visible = false;
             _btnStartDaemon.Click += (s, e) => ThreadPool.QueueUserWorkItem(_ => { DaemonClient.EnsureDaemonStarted(); UiInvoke(PollQueueOnce); });
 
-            _btnSettings = UiTheme.CreateButton("⚙ 统一设置", 926, 12, 92, 30, UiTheme.Primary, Color.White, true);
-            _btnSettings.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnSettings = UiTheme.CreateButton("⚙ 统一设置", 930, 12, 90, 30, UiTheme.Primary, Color.White, true);
             _btnSettings.Click += OnOpenSettings;
 
-            topBar.Controls.AddRange(new Control[] { lblApp, _lblDaemonBadge, _lblBucketBadge, _btnStartDaemon, _btnSettings });
+            _topBar.Controls.AddRange(new Control[] { lblApp, _lblDaemonBadge, _lblBucketBadge, _btnAccountSync, _btnCheckUpdate, _btnStartDaemon, _btnSettings });
+            LayoutTopBar();
 
             // 主页签容器
             _tabs = new TabControl
@@ -212,7 +256,7 @@ namespace ContextToolbox
 
             // 先挂载 TabPage 再构建内部控件，避免 Anchor 基于默认 200x100 尺寸算出负边距导致右侧/底部截断
             _tabs.TabPages.AddRange(new[] { _tabOverview, _tabQueue, _tabCloud, _tabHistory, _tabTools, _tabProxyHub });
-            Controls.AddRange(new Control[] { topBar, _tabs });
+            Controls.AddRange(new Control[] { _topBar, _tabs });
 
             BuildOverviewTab();
             BuildQueueTab();
@@ -1078,6 +1122,7 @@ namespace ContextToolbox
                 _lblDaemonBadge.BackColor = running ? UiTheme.SuccessSoft : Color.FromArgb(238, 240, 243);
                 _lblDaemonBadge.ForeColor = running ? UiTheme.Success : UiTheme.TextSub;
                 _btnStartDaemon.Visible = !running;
+                LayoutTopBar();
             }
 
             string stamp = GetQueueFileStamp();
@@ -2009,12 +2054,30 @@ namespace ContextToolbox
                 }
                 finally { _suppressOverviewEvents = false; }
 
+                var hubSync = ProxyHubConfig.Load();
+                string syncCh = (hubSync.SyncChannel ?? "s3").ToLowerInvariant();
+                string syncSummary = CloudAuthClient.GetProviderLabel(syncCh);
+                if (syncCh == "onedrive" || syncCh == "gdrive" || syncCh == "baidu" || syncCh == "dropbox")
+                {
+                    var acct = CloudAccountStore.GetProfile(syncCh);
+                    syncSummary = (acct != null && acct.IsBound)
+                        ? (CloudAuthClient.GetProviderLabel(syncCh) + "✔")
+                        : (CloudAuthClient.GetProviderLabel(syncCh) + "未绑");
+                    if (_btnAccountSync != null)
+                        _btnAccountSync.Text = (acct != null && acct.IsBound) ? ("🔑 " + CloudAuthClient.GetProviderLabel(syncCh)) : "🔑 账号与同步";
+                }
+                else if (_btnAccountSync != null)
+                {
+                    _btnAccountSync.Text = "🔑 账号与同步";
+                }
+
                 _lblOvHealth.Text = string.Format(
-                    "托盘守护：{0}  |  ClipGuard：{1}  |  热键：{2} / {3} / {4}  |  云端：{5}",
-                    daemonRunning ? "● 运行中" : "○ 未启动",
-                    cgRunning ? "● 监控中" : "○ 未启动",
+                    "托盘：{0} | ClipGuard：{1} | 热键：{2}/{3}/{4} | 云存储：{5} | 云同步：{6}",
+                    daemonRunning ? "●运行中" : "○未启动",
+                    cgRunning ? "●监控中" : "○未启动",
                     s.HkCopy.Display(), s.HkCut.Display(), s.HkPaste.Display(),
-                    s.EnableAltare ? (_cfg.HasCloudCredentials() ? (_cfg.ProviderShortName + " 已就绪") : (_cfg.ProviderShortName + " 待配置")) : "已关闭");
+                    s.EnableAltare ? (_cfg.HasCloudCredentials() ? (_cfg.ProviderShortName + "就绪") : (_cfg.ProviderShortName + "待配")) : "关",
+                    syncSummary);
 
                 _lblOvFastCopyDesc.Text = string.Format(
                     "• 当前模式：{0}\r\n" +
@@ -2095,18 +2158,55 @@ namespace ContextToolbox
             ModernDialog.Show(this, "旧版 FastCopy 卸载完成", summary, ModernDialogType.Success);
         }
 
+        void LayoutTopBar()
+        {
+            if (_topBar == null || _btnSettings == null) return;
+            int right = _topBar.ClientSize.Width - 12;
+            const int gap = 6;
+            const int y = 12;
+
+            right -= _btnSettings.Width;
+            _btnSettings.Location = new Point(right, y);
+
+            if (_btnStartDaemon != null && _btnStartDaemon.Visible)
+            {
+                right -= gap + _btnStartDaemon.Width;
+                _btnStartDaemon.Location = new Point(right, y);
+            }
+
+            if (_btnCheckUpdate != null)
+            {
+                right -= gap + _btnCheckUpdate.Width;
+                _btnCheckUpdate.Location = new Point(right, y);
+            }
+
+            if (_btnAccountSync != null)
+            {
+                right -= gap + _btnAccountSync.Width;
+                _btnAccountSync.Location = new Point(right, y);
+            }
+
+            if (_lblBucketBadge != null)
+            {
+                int avail = right - 8 - _lblBucketBadge.Left;
+                _lblBucketBadge.Visible = avail >= 48;
+                if (avail >= 48) _lblBucketBadge.Size = new Size(avail, _lblBucketBadge.Height);
+            }
+        }
+
         void OpenSettingsAtTab(int tabIndex)
         {
             using (var dlg = new SettingsForm(_cfg, tabIndex))
             {
                 if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SavedConfig != null)
-                {
                     _cfg = dlg.SavedConfig;
-                    PopulateCloudProviderCombo();
-                    SyncModuleVisibility();
-                    RefreshModuleSummary();
-                    if (_cfg.Settings.EnableAltare && _cfg.HasCloudCredentials()) RefreshCloudListAsync();
-                }
+                else
+                    _cfg = AppConfig.LoadUnified();
+                PopulateCloudProviderCombo();
+                SyncModuleVisibility();
+                RefreshModuleSummary();
+                if (_proxyHubCtrl != null) _proxyHubCtrl.RefreshSyncState();
+                if (_cfg.Settings.EnableAltare && _cfg.HasCloudCredentials()) RefreshCloudListAsync();
             }
         }
 

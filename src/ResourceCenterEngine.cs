@@ -1,4 +1,4 @@
-// ResourceCenterEngine.cs
+﻿// ResourceCenterEngine.cs
 // 右键菜单工具箱 — 资源下载中心（多直链容错与加速 + SHA256 校验 + 自动解压 + SubProbe 后台服务管理）
 using System;
 using System.Collections.Generic;

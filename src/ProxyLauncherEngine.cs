@@ -1,4 +1,4 @@
-﻿// ProxyLauncherEngine.cs
+// ProxyLauncherEngine.cs
 // 智能代理端口自动嗅探 + 万能代理化启动器（零 DLL 注入，兼容 V2rayN / Throne / Clash）
 //   - 三层自动识别：Windows 系统代理注册表 -> 活跃代理进程优先端口探测 -> 常用端口池探测
 //   - 注入全套 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY + NO_PROXY 白名单
@@ -76,7 +76,7 @@ namespace ContextToolbox
             if (string.IsNullOrEmpty(ProxyMode)) ProxyMode = "auto";
             if (string.IsNullOrEmpty(ManualProxy)) ManualProxy = "socks5://127.0.0.1:10808";
             if (string.IsNullOrEmpty(NoProxy))
-                NoProxy = "localhost,127.0.0.1,::1,210.10.1.50,192.168.0.0/16,10.0.0.0/8";
+                NoProxy = "localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8";
             if (SubProbePort <= 0 || SubProbePort > 65535) SubProbePort = 18080;
             if (string.IsNullOrEmpty(V2rayNDir))
             {

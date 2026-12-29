@@ -1,6 +1,6 @@
 # 右键菜单工具箱（ContextToolbox）项目审查与优化清单
 
-> 记录日期：2026-12-27  
+> 记录日期：2026-12-27（最近审查更新：2026-12-29）  
 > 适用范围：`右键菜单工具箱`（参考同级历史项目 `../DIY右键菜单/Fastcopy` 与 `../DIY右键菜单/Altare视频分享`）
 
 ---
@@ -19,7 +19,7 @@
     - 当前文件状态行卡片 + 可折叠深色日志面板（出错自动展开、复制日志、打开日志目录）；
     - 暂停 / 继续 / 取消、`完成后自动关闭 N 秒`、以及 **「🫥 后台静默」** 按钮；通过 `FASTCOPY_PROGRESS_FILE` 与 `FASTCOPY_EVENT_PREFIX` 与后台泳道完全隔离。
   - [x] 在设置与总览中提供本地传输模式开关（`LocalUseFgWindow`）：**「复制 / 移动时弹出独立紧凑进度窗（默认）」 / 「取消则后台静默排队」**。
-  - [ ] 评估按需迁回「`Ctrl+C / Ctrl+X` 联动记录（实验性）」开关。
+  - [x] 迁回并升级「`Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+Z` 资源管理器智能接管」开关（已通过 [`ExplorerShortcutHook.cs`](src/ExplorerShortcutHook.cs) 落地并适配远程桌面注入键与编辑框放行）。
 
 ### 2. 新增「功能总览」首页 & 真正的模块化开关体验
 - **现状问题**：
@@ -101,12 +101,66 @@
 ## 五、工程化、安全性与构建分发
 
 - [ ] **重构 `Build-Setup.ps1` 与 `Install-Toolbox.ps1` 构建流**  
-  - 合并两处重复的 `csc.exe` 编译命令为统一构建脚本，避免编译产物或 `hardware.json` 等初始化逻辑漂移；
-  - 改进 `ContextToolbox-Setup.exe`：将预编译压缩后的 `dist\*.exe` 打入安装器，提供一键 GUI / 静默安装，不再把全套 `.cs` 源码嵌进安装包并依赖目标机现场调用 `csc.exe` 与交互式 `.bat` 菜单。
+  - [x] 改进 `ContextToolbox_amd64-Setup.exe` / `dist\右键工具箱.exe`：已改为将预编译压缩后的 `dist\*.exe` 打入单文件 GUI 自解压安装器，不再嵌入 `.cs` 源码或依赖目标机 `csc.exe`。
+  - [ ] 合并两处重复的 `csc.exe` 编译命令为统一构建脚本，避免编译参数、引用 DLL 或 `hardware.json` 等初始化逻辑漂移。
 - [ ] **统一项目命名与独立运行时状态路径**  
   - 清理遗留命名与路径依赖：例如 `%TEMP%\AltareVideoShare`、[`ClipProbe.cs`](engines/ClipProbe.cs#L154) 注释提示中的 `FastCopyHotkey.exe`、以及 `FastCopyEngine` 与 `TransferDaemon` 共用的 `%LOCALAPPDATA%\FastCopyLite\progress.json`（建议通过参数或专属目录隔离，避免与旧版 `FastCopyLite` 冲突）。
 - [ ] **大型单文件拆分与核心模块自测**  
   - 将超过千行的 [`MainCenterForm.cs`](src/MainCenterForm.cs)、[`TransferDaemon.cs`](src/TransferDaemon.cs)、[`FastCopyEngine.cs`](engines/FastCopyEngine.cs) 按功能模块/Tab 页签拆分为独立文件，并补充 `.csproj` 方便 IDE 导航；
   - 为 `ConfigCrypto`、`S3Client` 签名、队列持久化与 `ClipGuard` 规则增加轻量的 `csc.exe` 可运行自测套件。
 - [ ] **本机密钥文件加固**  
-  - 在不依赖旧版 `D:\altare-video-share\config.json` 互通的机器上，对 `%LOCALAPPDATA%\ContextToolbox\secrets.local.json` 使用 Windows DPAPI（`ProtectedData.Protect`）加密保存。
+  - 对本机云端账号凭据、WebDAV 密码与同步口令使用 Windows DPAPI（`crypt32.dll CryptProtectData`）加密保存（见 `src\CloudAccountEngine.cs`）；对 `%LOCALAPPDATA%\ContextToolbox\secrets.local.json` 在非旧版 `D:\altare-video-share\config.json` 兼容场景下逐步收敛。
+- [x] **补齐 `config.enc` 导入入口 & 云端账号登录体系（2026-12-29 落地）**  
+  - 在 `SettingsForm` 导出旁补齐 **「📥 导入 config.enc」**，并在 `ExportEncDialog` 中支持预显路径与自定义另存路径；
+  - 修复 `UnlockForm` 解锁逻辑（调用 `AppConfig.ImportSecretFromBytes`），完整还原 `ProviderProfiles` 多服务商档案（Altare / 甲骨文 / R2 / S3 / MinIO）且支持覆盖前二次确认；
+  - 对齐 `自定义截图` (`services/cloud_backup.py`)，在 `ProxyHubControl` / `V2rayNSyncEngine` 引入 **Cloudflare Auth Broker（`https://auth.wodeshijiezhilu.cc.cd`）OAuth 账号绑定（OneDrive / Google Drive / 百度网盘 / Dropbox）**、**DPAPI 加密凭据落盘** 与 **时间戳多版本备份列表（查看 / 恢复 / 删除）**，并为还原操作在 `backups\` 写回滚快照。
+
+---
+
+## 六、GitHub 自动联网更新 & 无损覆盖升级（2026-12-29 新增 · 高优先级）
+
+### 1. 修复「手动运行安装器升级导致配置被清空/丢失」问题（Bug）
+- **根因定位**：
+  1. **双模式安装路径分裂**：单文件安装器（`ContextToolbox_amd64-Setup.exe` / `dist\右键工具箱.exe`）默认创建便携目录（如 `D:\右键工具箱` + `portable.marker`），读写 `data\` 与 `config\`；而 [`一键安装.bat`](一键安装.bat)（[`Install-Toolbox.ps1`](Install-Toolbox.ps1)）安装到 `%LOCALAPPDATA%\ContextToolbox\bin\`（无 `portable.marker`），读写 `%LOCALAPPDATA%\ContextToolbox\`。手动升级若混用两种方式或未选回原目录，注册表与自启切到新路径，原有配置不会迁移，表现为“升级后配置全清空”。
+  2. **安装器缺少就地升级识别与保护**：[`Build-Setup.ps1`](Build-Setup.ps1) 内嵌的 `SetupWizardForm` 每次固定默认 `D:\右键工具箱`，不反查已安装的 `ContextToolbox.exe` 路径；升级前未自动备份现有配置，且直接 `Process.Kill()` 强杀进程存在配置/SQLite 写盘中断风险。
+- **修复清单**：
+  - [x] 安装向导启动时自动读取当前已安装路径（检查 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ContextToolboxDaemon` 与右键菜单注册表及 `%LOCALAPPDATA%\ContextToolbox\bin`），命中时自动进入 **「就地无损升级」** 模式并预填原目录（可手动更改）。
+  - [x] 升级模式严格**仅覆盖二进制与文档**（`ContextToolbox.exe`、`FastCopyEngine.exe`、`ClipGuard.exe`、`ClipProbe.exe`、`icon.ico`、`README.md`），严禁触碰或清空 `config\`、`data\`、`modules\`、`logs\`、`backups\` 与 `portable.marker`（且升级 `%LOCALAPPDATA%\...\bin` 时不误写 `portable.marker`）。
+  - [x] 检测到跨模式切换（如原在 `%LOCALAPPDATA%\ContextToolbox`，新装到便携目录）时，支持勾选一键迁移既有 `settings.json`、`proxy_hub.json`、`cloud_accounts.json`、`secrets.local.json`、`toolbox_audit.db`、`undo_tree.db` 及 `modules\`。
+  - [x] 停止旧守护前先通过 `--quit-daemon` 与命名管道发 4 字节长度前缀优雅退出指令（等待 2s 落盘完成），超时后再兜底结束进程；覆盖前自动把当前配置备份一份到 `backups\pre_upgrade_时间戳\`。
+
+### 2. 新增 GitHub Release 自动联网检查更新 & 一键热覆盖升级
+- **目标体验**：工具箱开源发布至 GitHub 后，所有已安装机器可自动检测新版本、查看更新日志、下载校验并自动无损覆盖升级（全程保留全部配置、云端密钥、OAuth 账号、台账与已下载组件）。
+- **设计清单**：
+  - [x] **统一版本号与发版产物**：在 [`AutoUpdateEngine.cs`](src/AutoUpdateEngine.cs) 定义语义化版本号常量（`AppVersionInfo.Version = "1.0.0"`，同步写入 `[assembly: AssemblyVersion]` / `[assembly: AssemblyFileVersion]`）；[`Build-Setup.ps1`](Build-Setup.ps1) 打包时同时产出 `ContextToolbox-vX.Y.Z-win64-bin.zip`（纯二进制更新包）、`ContextToolbox_amd64-Setup.exe` / `dist\右键工具箱.exe` 与 `SHA256SUMS.txt`。
+  - [x] **联网检查更新引擎（[`AutoUpdateEngine.cs`](src/AutoUpdateEngine.cs)）**：
+    - 请求 GitHub Releases API（`https://api.github.com/repos/wodeshijiezhilv/ContextToolbox/releases/latest`）比对版本号，解析 `tag_name`、更新说明（`body`）与资产下载直链；
+    - 网络容错：复用 `gh-proxy.com` / `hk.gh-proxy.com` 多镜像加速兜底并自动感知 `ProxyHub` 本地活跃代理端口，保证国内无代理环境也能顺畅检查与下载；
+    - 触发时机：支持启动后延迟静默检查（默认每日最多一次，可在设置中开关与「跳过此版本」），并在控制中心顶栏与设置页提供手动 **「🔄 检查更新」** 按钮。
+  - [x] **静默下载、SHA-256 校验与原子热覆盖**：
+    - 下载更新包（或带 `--silent-upgrade "<目标目录>"` 参数的单文件安装器）至临时目录并强制校验 `SHA256SUMS.txt`（缺失或不一致立即中止）；
+    - 释放外部热更新脚本（或调用安装器 `--silent-upgrade`）：通知当前守护进程优雅退出 → 等待进程文件锁释放 → 自动备份核心配置到 `backups\pre_upgrade_*` → 仅替换核心 `*.exe`（失败则自动从 `.bak` 回滚）→ 重新执行 `--register-menu` → 自动重启新版 `--daemon` 与 `--center --just-upgraded`，弹窗提示升级完成且配置已保留。
+  - [x] **UI 交互**：新增 [`UpdateDialogForm`](src/AutoUpdateEngine.cs)（当前版本 → 最新版本、Release Notes、下载进度条、「🚀 立即无损升级」「跳过此版本」「稍后提醒」）。
+
+---
+
+## 七、2026-12-29 全量文档与代码审查遗留项汇总
+
+### 1. 近期改动收尾（短平快）
+- [x] **修复顶栏窄宽重叠**：[`MainCenterForm.cs`](src/MainCenterForm.cs) 新增 `LayoutTopBar()` 动态右对齐 `_btnAccountSync` / `_btnCheckUpdate` / `_btnStartDaemon` / `_btnSettings` 并自适应缩短 `_lblBucketBadge`，980px 窄宽零重叠。
+- [x] **同步 [`README.md`](README.md)**：补充 2026-12-29 新增的顶栏「🔑 账号与同步」、设置页第 6 签「账号与云同步」、OneDrive / Google Drive / 百度网盘 / Dropbox OAuth 绑定与 DPAPI 加密、多版本备份列表与回滚快照、`📥 导入 config.enc`，以及无损覆盖升级 / GitHub 自动更新。
+- [x] **重新打包发版产物**：已重跑 [`Build-Setup.ps1`](Build-Setup.ps1)（`OK 47`）并产出 `v1.0.0` 全套二进制、`dist\ContextToolbox_amd64-Setup.exe`、`dist\右键工具箱.exe`、`ContextToolbox-v1.0.0-win64-bin.zip` 与 `dist\SHA256SUMS.txt`。
+
+### 2. 撤销树设计文档剩余未落地项
+对照 [`右键工具箱-撤销树设计清单.md`](右键工具箱-撤销树设计清单.md) 与 [`右键工具箱-撤销树-SQL与状态机.md`](右键工具箱-撤销树-SQL与状态机.md)：
+- [ ] **外部变更监听与自动插入 `barrier` 屏障节点**：接入 Shell 变更通知（`SHChangeNotifyRegister`）或定向目录监听，在外部改动已记录路径时主动插入屏障节点（当前仅在撤销/重做时靠指纹比对触发 `conflict`）。
+- [ ] **资源管理器原生 `Ctrl+Y` 重做接管**：在 [`ExplorerShortcutHook.cs`](src/ExplorerShortcutHook.cs) 补齐 `Ctrl+Y` 钩子，与 `Ctrl+Z` 配对（当前重做仅支持在控制中心点击按钮）。
+- [ ] **冲突处理补齐「恢复到别的位置」选项**：扩展 `ConflictResolutionMode` 与弹窗交互（当前仅支持中止 / 跳过冲突项 / 强制覆盖）。
+- [ ] 同步更新两份撤销树设计文档中的 `[x]` 完成勾选状态。
+
+### 3. 设备直传与超大文件分包（独立规划）
+详见 [`右键工具箱-设备直传设计清单.md`](右键工具箱-设备直传设计清单.md)（目前已完成 §14.1 Cloudflare Auth Broker OAuth + DPAPI 账号底座，其余尚未编码）：
+- [ ] OneDrive 同步文件夹体验层（§11 / §13）：右键「发送到设备」写入收件箱、防冲突命名、接收端落盘气泡通知。
+- [ ] 超大文件零压缩流切片器 + `.tbmanifest.json` 清单协议（§14.3，兼作 Telegram 大包切片快捷工具）。
+- [ ] 三通道大文件分包上传 + B 机接收自动合并（§14.2 / §14.4）：OneDrive `createUploadSession` + `IDMan.exe` 批量入队；Google Drive `resumable` + 内置 8–16 线程 HTTP `Range` 下载器；`FileShare.None` 独占检测 + SHA-256 校验自动合并。
+- [ ] 开工前拍板确认（§14.5）：OneDrive 权限边界（`AppFolder` vs `Files.ReadWrite`）、通道优先级、合并后分卷自动清理策略。

@@ -12,6 +12,7 @@ namespace ContextToolbox
     internal class UnlockForm : Form
     {
         readonly string _encPath;
+        readonly bool _importMode;
         TextBox _txtPass;
         Label _lblHint;
         Button _btnUnlock;
@@ -20,11 +21,14 @@ namespace ContextToolbox
         public AppConfig UnlockedConfig { get; private set; }
         public bool WantsManualSetup { get; private set; }
 
-        public UnlockForm(string encPath)
+        public UnlockForm(string encPath) : this(encPath, false) { }
+
+        public UnlockForm(string encPath, bool importMode)
         {
             _encPath = encPath;
+            _importMode = importMode;
             UiTheme.ApplyFormBase(this);
-            Text = "右键菜单工具箱 — 解锁云端加密配置";
+            Text = importMode ? "右键菜单工具箱 — 导入加密密钥 config.enc" : "右键菜单工具箱 — 解锁云端加密配置";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -33,18 +37,32 @@ namespace ContextToolbox
 
             var pnlTop = new Panel { Location = new Point(0, 0), Size = new Size(460, 56), BackColor = Color.White };
             pnlTop.Paint += (s, e) => { using (var pen = new Pen(Color.FromArgb(228, 232, 236))) e.Graphics.DrawLine(pen, 0, 55, 460, 55); };
-            var lblTitle = new Label { Location = new Point(18, 10), Size = new Size(424, 22), Font = UiTheme.FontBold(10.5F), ForeColor = UiTheme.Primary, Text = "🔐 检测到加密密钥配置 config.enc" };
-            var lblSub = new Label { Location = new Point(18, 33), Size = new Size(424, 18), Font = UiTheme.FontRegular(8.2F), ForeColor = UiTheme.TextSub, Text = "输入口令后自动恢复云端密钥到本机，后续不再询问" };
+            var lblTitle = new Label
+            {
+                Location = new Point(18, 10),
+                Size = new Size(424, 22),
+                Font = UiTheme.FontBold(10.5F),
+                ForeColor = UiTheme.Primary,
+                Text = importMode ? "📥 导入加密密钥包 (config.enc)" : "🔐 检测到加密密钥配置 config.enc"
+            };
+            var lblSub = new Label
+            {
+                Location = new Point(18, 33),
+                Size = new Size(424, 18),
+                Font = UiTheme.FontRegular(8.2F),
+                ForeColor = UiTheme.TextSub,
+                Text = importMode ? "输入加密口令后，将完整恢复全部多云商档案（Altare / R2 / 甲骨文等）" : "输入口令后自动恢复云端密钥到本机，后续不再询问"
+            };
             pnlTop.Controls.AddRange(new Control[] { lblTitle, lblSub });
 
             var lblPw = new Label { Location = new Point(20, 74), Size = new Size(420, 20), Text = "加密口令：" };
             _txtPass = new TextBox { Location = new Point(20, 98), Size = new Size(420, 26), UseSystemPasswordChar = true };
             _lblHint = new Label { Location = new Point(20, 130), Size = new Size(420, 22), Font = UiTheme.FontRegular(8.3F), ForeColor = UiTheme.TextSub, Text = "来源：" + FormatUtil.Ellipsis(_encPath, 56) };
 
-            _btnManual = UiTheme.CreateButton("跳过，稍后手动设置", 20, 168, 152, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
-            _btnManual.Click += (s, e) => { WantsManualSetup = true; DialogResult = DialogResult.Cancel; Close(); };
+            _btnManual = UiTheme.CreateButton(importMode ? "取消" : "跳过，稍后手动设置", 20, 168, importMode ? 96 : 152, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnManual.Click += (s, e) => { WantsManualSetup = !importMode; DialogResult = DialogResult.Cancel; Close(); };
 
-            _btnUnlock = UiTheme.CreateButton("解锁并恢复", 320, 168, 120, 34, UiTheme.Primary, Color.White, true);
+            _btnUnlock = UiTheme.CreateButton(importMode ? "解密并导入" : "解锁并恢复", 320, 168, 120, 34, UiTheme.Primary, Color.White, true);
             _btnUnlock.Click += OnUnlockClick;
 
             Controls.AddRange(new Control[] { pnlTop, lblPw, _txtPass, _lblHint, _btnManual, _btnUnlock });
@@ -75,12 +93,9 @@ namespace ContextToolbox
                         }));
                         return;
                     }
-                    var sec = AppConfig.DeserializeSecret(plain);
-                    if (sec == null || string.IsNullOrEmpty(sec.Bucket)) throw new Exception("无效的密钥 JSON");
                     var cfg = AppConfig.LoadUnified();
-                    cfg.Bucket = sec.Bucket; cfg.AccessKey = sec.AccessKey; cfg.SecretKey = sec.SecretKey;
-                    if (!string.IsNullOrEmpty(sec.Endpoint)) cfg.Endpoint = sec.Endpoint;
-                    if (!string.IsNullOrEmpty(sec.Region)) cfg.Region = sec.Region;
+                    if (!cfg.ImportSecretFromBytes(plain))
+                        throw new Exception("解密成功但未包含有效云端密钥或云商档案");
                     cfg.SaveAll();
                     BeginInvoke((Action)(() => { UnlockedConfig = cfg; DialogResult = DialogResult.OK; Close(); }));
                 }
@@ -99,7 +114,7 @@ namespace ContextToolbox
     internal class ExportEncDialog : Form
     {
         readonly AppConfig _cfg;
-        TextBox _txtPw1, _txtPw2;
+        TextBox _txtPath, _txtPw1, _txtPw2;
         Label _lblMsg;
         Button _btnOk;
 
@@ -111,26 +126,61 @@ namespace ContextToolbox
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; MinimizeBox = false;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(440, 236);
+            ClientSize = new Size(490, 294);
 
-            var lblIntro = new Label { Location = new Point(18, 14), Size = new Size(404, 34), ForeColor = UiTheme.TextSub, Font = UiTheme.FontRegular(8.4F), Text = "仅加密云端密钥写入同步目录 config.enc，换电脑首次打开输入口令即可恢复（兼容旧版）。" };
-            var l1 = new Label { Location = new Point(18, 56), Size = new Size(120, 20), Text = "设置口令：" };
-            _txtPw1 = new TextBox { Location = new Point(18, 78), Size = new Size(404, 24), UseSystemPasswordChar = true };
-            var l2 = new Label { Location = new Point(18, 110), Size = new Size(120, 20), Text = "确认口令：" };
-            _txtPw2 = new TextBox { Location = new Point(18, 132), Size = new Size(404, 24), UseSystemPasswordChar = true };
-            _lblMsg = new Label { Location = new Point(18, 162), Size = new Size(404, 20), Font = UiTheme.FontRegular(8.2F), ForeColor = UiTheme.TextSub, Text = "至少 8 位，建议 12 位以上" };
+            int profCount = 0;
+            if (cfg.ProviderProfiles != null)
+            {
+                foreach (var p in cfg.ProviderProfiles.Values)
+                    if (p != null && !string.IsNullOrEmpty(p.Bucket) && !string.IsNullOrEmpty(p.AccessKey)) profCount++;
+            }
+            if (profCount == 0 && cfg.HasCloudCredentials()) profCount = 1;
 
-            var btnCancel = UiTheme.CreateButton("取消", 230, 188, 88, 32, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            var lblIntro = new Label
+            {
+                Location = new Point(18, 12),
+                Size = new Size(454, 34),
+                ForeColor = UiTheme.TextSub,
+                Font = UiTheme.FontRegular(8.4F),
+                Text = string.Format("将当前全部云商密钥档案（共 {0} 套）高强度加密导出，换电脑时点击「导入 config.enc」输口令即可还原。", profCount)
+            };
+
+            var lPath = new Label { Location = new Point(18, 52), Size = new Size(120, 20), Text = "保存位置：" };
+            _txtPath = new TextBox { Location = new Point(18, 74), Size = new Size(376, 24), Text = AppPaths.GetTargetEncConfigPath() };
+            var btnBrowse = UiTheme.CreateButton("浏览...", 400, 73, 72, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnBrowse.Click += (s, e) =>
+            {
+                using (var sfd = new SaveFileDialog
+                {
+                    Title = "选择导出加密密钥路径",
+                    Filter = "加密密钥包 (*.enc)|*.enc|所有文件|*.*",
+                    FileName = Path.GetFileName(_txtPath.Text),
+                    InitialDirectory = Path.GetDirectoryName(_txtPath.Text) ?? ""
+                })
+                {
+                    if (sfd.ShowDialog(this) == DialogResult.OK) _txtPath.Text = sfd.FileName;
+                }
+            };
+
+            var l1 = new Label { Location = new Point(18, 108), Size = new Size(120, 20), Text = "设置口令：" };
+            _txtPw1 = new TextBox { Location = new Point(18, 130), Size = new Size(454, 24), UseSystemPasswordChar = true };
+            var l2 = new Label { Location = new Point(18, 162), Size = new Size(120, 20), Text = "确认口令：" };
+            _txtPw2 = new TextBox { Location = new Point(18, 184), Size = new Size(454, 24), UseSystemPasswordChar = true };
+            _lblMsg = new Label { Location = new Point(18, 214), Size = new Size(454, 20), Font = UiTheme.FontRegular(8.2F), ForeColor = UiTheme.TextSub, Text = "口令至少 8 位，建议 12 位以上（PBKDF2 60万次 + HMAC-SHA256）" };
+
+            var btnCancel = UiTheme.CreateButton("取消", 272, 244, 88, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             btnCancel.DialogResult = DialogResult.Cancel;
-            _btnOk = UiTheme.CreateButton("🔐 生成 config.enc", 326, 188, 100, 32, UiTheme.Primary, Color.White, true);
+            _btnOk = UiTheme.CreateButton("🔐 生成并导出", 368, 244, 104, 34, UiTheme.Primary, Color.White, true);
             _btnOk.Click += OnExportClick;
 
-            Controls.AddRange(new Control[] { lblIntro, l1, _txtPw1, l2, _txtPw2, _lblMsg, btnCancel, _btnOk });
+            Controls.AddRange(new Control[] { lblIntro, lPath, _txtPath, btnBrowse, l1, _txtPw1, l2, _txtPw2, _lblMsg, btnCancel, _btnOk });
             AcceptButton = _btnOk;
         }
 
         void OnExportClick(object sender, EventArgs e)
         {
+            string target = (_txtPath.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(target)) { _lblMsg.ForeColor = UiTheme.Danger; _lblMsg.Text = "请填写保存路径。"; return; }
             if (_txtPw1.Text.Length < 8) { _lblMsg.ForeColor = UiTheme.Danger; _lblMsg.Text = "口令至少 8 位。"; return; }
             if (_txtPw1.Text != _txtPw2.Text) { _lblMsg.ForeColor = UiTheme.Danger; _lblMsg.Text = "两次输入不一致。"; return; }
             _btnOk.Enabled = false;
@@ -142,7 +192,8 @@ namespace ContextToolbox
                 try
                 {
                     byte[] enc = ConfigCrypto.EncryptBytes(_cfg.SerializeSecretToUtf8(), pw);
-                    string target = AppPaths.GetTargetEncConfigPath();
+                    string dir = Path.GetDirectoryName(target);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                     File.WriteAllBytes(target, enc);
                     BeginInvoke((Action)(() =>
                     {
@@ -160,7 +211,8 @@ namespace ContextToolbox
 
     internal class SettingsForm : Form
     {
-        readonly AppConfig _editing;
+        AppConfig _editing;
+        CloudSyncControl _cloudSync;
 
         // Tab 1: 模块与右键菜单
         CheckBox _chkModFastCopy;
@@ -206,9 +258,10 @@ namespace ContextToolbox
         ComboBox _cboFfmpegPreset;
         CheckBox _chkBypassProxy;
         ComboBox _cboParallel;
+        CheckBox _chkAutoUpdate;
 
         Label _lblFooterMsg;
-        Button _btnTest, _btnExportEnc, _btnSave;
+        Button _btnTest, _btnImportEnc, _btnExportEnc, _btnSave;
 
         readonly int _initialTab;
         public AppConfig SavedConfig { get; private set; }
@@ -271,52 +324,57 @@ namespace ContextToolbox
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(640, 520);
+            ClientSize = new Size(700, 548);
 
             var tabs = new TabControl
             {
                 Location = new Point(12, 12),
-                Size = new Size(616, 426),
+                Size = new Size(676, 454),
                 Font = UiTheme.FontRegular(9.2F)
             };
 
-            var tabModules = new TabPage("  🧩 模块与监控  ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
-            var tabTopMenu = new TabPage("  📌 外置右键  ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
-            var tabHotkeys = new TabPage("  ⌨ 快捷键设置  ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
-            var tabCloud   = new TabPage("  ☁ 云端存储(S3)  ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
-            var tabFfNet   = new TabPage("  🎬 FFmpeg与网络  ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
+            var tabModules     = new TabPage(" 🧩 模块开关 ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
+            var tabTopMenu     = new TabPage(" 📌 外置右键 ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
+            var tabHotkeys     = new TabPage(" ⌨ 快捷键 ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
+            var tabCloud       = new TabPage(" ☁ S3存储 ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
+            var tabFfNet       = new TabPage(" 🎬 FFmpeg/网络 ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
+            var tabAccountSync = new TabPage(" 🔑 账号与云同步 ") { BackColor = UiTheme.Bg, Padding = new Padding(8) };
 
             BuildModulesTab(tabModules);
             BuildTopMenuTab(tabTopMenu);
             BuildHotkeysTab(tabHotkeys);
             BuildCloudTab(tabCloud);
             BuildFfmpegNetTab(tabFfNet);
+            BuildAccountSyncTab(tabAccountSync);
 
-            tabs.TabPages.AddRange(new[] { tabModules, tabTopMenu, tabHotkeys, tabCloud, tabFfNet });
+            tabs.TabPages.AddRange(new[] { tabModules, tabTopMenu, tabHotkeys, tabCloud, tabFfNet, tabAccountSync });
             if (_initialTab >= 0 && _initialTab < tabs.TabPages.Count) tabs.SelectedIndex = _initialTab;
 
             _lblFooterMsg = new Label
             {
-                Location = new Point(14, 446),
-                Size = new Size(612, 20),
+                Location = new Point(14, 474),
+                Size = new Size(672, 20),
                 Font = UiTheme.FontRegular(8.3F),
                 ForeColor = UiTheme.TextSub,
                 Text = "保存设置后将自动同步更新右键菜单，并热通知后台单托盘守护立即生效。"
             };
 
-            _btnTest = UiTheme.CreateButton("🔗 测试云端连接", 12, 474, 124, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnTest = UiTheme.CreateButton("🔗 测试连接", 12, 502, 114, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             _btnTest.Click += OnTestCloudClick;
 
-            _btnExportEnc = UiTheme.CreateButton("🔐 导出密钥 config.enc", 144, 474, 158, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnImportEnc = UiTheme.CreateButton("📥 导入 config.enc", 132, 502, 136, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnImportEnc.Click += OnImportEncClick;
+
+            _btnExportEnc = UiTheme.CreateButton("🔐 导出 config.enc", 274, 502, 136, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             _btnExportEnc.Click += OnExportEncClick;
 
-            var btnCancel = UiTheme.CreateButton("取消", 428, 474, 88, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            var btnCancel = UiTheme.CreateButton("取消", 490, 502, 86, 34, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             btnCancel.DialogResult = DialogResult.Cancel;
 
-            _btnSave = UiTheme.CreateButton("💾 保存并应用", 524, 474, 104, 34, UiTheme.Primary, Color.White, true);
+            _btnSave = UiTheme.CreateButton("💾 保存并应用", 584, 502, 104, 34, UiTheme.Primary, Color.White, true);
             _btnSave.Click += OnSaveClick;
 
-            Controls.AddRange(new Control[] { tabs, _lblFooterMsg, _btnTest, _btnExportEnc, btnCancel, _btnSave });
+            Controls.AddRange(new Control[] { tabs, _lblFooterMsg, _btnTest, _btnImportEnc, _btnExportEnc, btnCancel, _btnSave });
         }
 
         void BuildModulesTab(TabPage tab)
@@ -923,10 +981,10 @@ namespace ContextToolbox
 
         void BuildFfmpegNetTab(TabPage tab)
         {
-            var cardFf = new Panel { Location = new Point(8, 8), Size = new Size(572, 184), BackColor = UiTheme.CardBg };
+            var cardFf = new Panel { Location = new Point(8, 8), Size = new Size(636, 178), BackColor = UiTheme.CardBg };
             cardFf.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, cardFf.ClientRectangle, UiTheme.CardBorder, 6);
 
-            var lblH = new Label { Location = new Point(14, 10), Size = new Size(540, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Purple, Text = "🎬 FFmpeg 视频压缩配置" };
+            var lblH = new Label { Location = new Point(14, 10), Size = new Size(600, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Purple, Text = "🎬 FFmpeg 视频压缩配置" };
             var lblP = new Label { Location = new Point(14, 42), Size = new Size(116, 22), Text = "ffmpeg.exe 路径:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
             _txtFfmpegPath = new TextBox { Location = new Point(134, 40), Size = new Size(280, 24), Text = _editing.FfmpegPath ?? "" };
             _txtFfmpegPath.TextChanged += (s, e) => UpdateFfmpegHint();
@@ -962,20 +1020,47 @@ namespace ContextToolbox
 
             cardFf.Controls.AddRange(new Control[] { lblH, lblP, _txtFfmpegPath, btnBrowse, btnAuto, _lblFfmpegState, _chkFfmpegDefault, lblPre, _cboFfmpegPreset, lnkWinget });
 
-            var cardNet = new Panel { Location = new Point(8, 202), Size = new Size(572, 138), BackColor = UiTheme.CardBg };
+            var cardNet = new Panel { Location = new Point(8, 194), Size = new Size(636, 118), BackColor = UiTheme.CardBg };
             cardNet.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, cardNet.ClientRectangle, UiTheme.CardBorder, 6);
 
-            var lblNH = new Label { Location = new Point(14, 10), Size = new Size(540, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Success, Text = "🌐 云端上传网络与并发设置" };
-            _chkBypassProxy = new CheckBox { Location = new Point(16, 44), Size = new Size(540, 24), Text = "强制直连云端 S3（忽略 Windows 系统代理，适合对比直连与代理速度）", Checked = _editing.BypassSystemProxy };
-            var lblPar = new Label { Location = new Point(16, 80), Size = new Size(106, 22), Text = "分片并发线程数:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
-            _cboParallel = new ComboBox { Location = new Point(126, 78), Size = new Size(180, 24), DropDownStyle = ComboBoxStyle.DropDownList };
+            var lblNH = new Label { Location = new Point(14, 10), Size = new Size(600, 22), Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Success, Text = "🌐 云端上传网络与并发设置" };
+            _chkBypassProxy = new CheckBox { Location = new Point(16, 40), Size = new Size(600, 24), Text = "强制直连云端 S3（忽略 Windows 系统代理，适合对比直连与代理速度）", Checked = _editing.BypassSystemProxy };
+            var lblPar = new Label { Location = new Point(16, 74), Size = new Size(106, 22), Text = "分片并发线程数:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _cboParallel = new ComboBox { Location = new Point(126, 72), Size = new Size(180, 24), DropDownStyle = ComboBoxStyle.DropDownList };
             _cboParallel.Items.AddRange(new object[] { "4 线程（均衡）", "6 线程（跨境加速）", "8 线程（高并发）" });
             if (_editing.ParallelParts >= 8) _cboParallel.SelectedIndex = 2;
             else if (_editing.ParallelParts >= 6) _cboParallel.SelectedIndex = 1;
             else _cboParallel.SelectedIndex = 0;
 
             cardNet.Controls.AddRange(new Control[] { lblNH, _chkBypassProxy, lblPar, _cboParallel });
-            tab.Controls.AddRange(new Control[] { cardFf, cardNet });
+
+            var cardUpd = new Panel { Location = new Point(8, 320), Size = new Size(636, 86), BackColor = UiTheme.CardBg };
+            cardUpd.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, cardUpd.ClientRectangle, UiTheme.CardBorder, 6);
+            var lblUH = new Label
+            {
+                Location = new Point(14, 10), Size = new Size(460, 22),
+                Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Primary,
+                Text = string.Format("🔄 软件版本与 GitHub 自动更新（当前 v{0}）", AppVersionInfo.Version)
+            };
+            var btnCheckNow = UiTheme.CreateButton("🔄 立即检查更新", 494, 8, 126, 28, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            btnCheckNow.Click += (s, e) =>
+            {
+                btnCheckNow.Enabled = false;
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try { AutoUpdateEngine.CheckAndShowDialog(this, false); }
+                    finally { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)(() => btnCheckNow.Enabled = true)); }
+                });
+            };
+            _chkAutoUpdate = new CheckBox
+            {
+                Location = new Point(16, 44), Size = new Size(600, 24),
+                Text = string.Format("启动控制中心时每日静默检查 {0}/{1} 新版本（校验 SHA-256，保留全部配置）",
+                    AppVersionInfo.RepoOwner, AppVersionInfo.RepoName),
+                Checked = !_editing.Settings.AutoCheckUpdates.HasValue || _editing.Settings.AutoCheckUpdates.Value
+            };
+            cardUpd.Controls.AddRange(new Control[] { lblUH, btnCheckNow, _chkAutoUpdate });
+            tab.Controls.AddRange(new Control[] { cardFf, cardNet, cardUpd });
         }
 
         void AddRow(Panel parent, string label, int y, out TextBox txt, string val)
@@ -1064,6 +1149,7 @@ namespace ContextToolbox
             cfg.FfmpegPreset = FfmpegCompressor.Presets[Math.Max(0, Math.Min(FfmpegCompressor.Presets.Length - 1, _cboFfmpegPreset.SelectedIndex))].Id;
             cfg.BypassSystemProxy = _chkBypassProxy.Checked;
             cfg.ParallelParts = parMap[Math.Max(0, Math.Min(2, _cboParallel.SelectedIndex))];
+            if (_chkAutoUpdate != null) cfg.Settings.AutoCheckUpdates = _chkAutoUpdate.Checked;
             cfg.Normalize();
             return cfg;
         }
@@ -1089,15 +1175,137 @@ namespace ContextToolbox
             });
         }
 
+        void OnImportEncClick(object sender, EventArgs e)
+        {
+            using (var ofd = new OpenFileDialog
+            {
+                Title = "选择要导入的加密密钥文件 (config.enc)",
+                Filter = "加密密钥包 (*.enc)|*.enc|所有文件|*.*",
+                FileName = "config.enc"
+            })
+            {
+                if (ofd.ShowDialog(this) != DialogResult.OK) return;
+                if (_editing.HasAnyCloudProfile())
+                {
+                    var r = MessageBox.Show(
+                        "本机已配置云端存储密钥，导入将覆盖现有密钥与已保存的多服务商档案。\n\n确定继续从该文件导入吗？",
+                        "覆盖导入确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                    if (r != DialogResult.Yes) return;
+                }
+
+                using (var u = new UnlockForm(ofd.FileName, true))
+                {
+                    if (u.ShowDialog(this) != DialogResult.OK || u.UnlockedConfig == null) return;
+                    var imp = u.UnlockedConfig;
+                    _editing.ProviderProfiles.Clear();
+                    foreach (var kv in imp.ProviderProfiles)
+                        if (kv.Value != null) _editing.ProviderProfiles[kv.Key] = kv.Value.Clone();
+                    _editing.CloudProvider = imp.CloudProvider;
+                    _editing.Bucket = imp.Bucket;
+                    _editing.AccessKey = imp.AccessKey;
+                    _editing.SecretKey = imp.SecretKey;
+                    _editing.Endpoint = imp.Endpoint;
+                    _editing.Region = imp.Region;
+                    _editing.DefaultDays = imp.DefaultDays;
+
+                    InitProfileDrafts();
+                    _suppressProviderChange = true;
+                    int proIdx = 0;
+                    for (int i = 0; i < CloudProviders.Presets.Length; i++)
+                    {
+                        if (string.Equals(CloudProviders.Presets[i].Id, _editing.CloudProvider, StringComparison.OrdinalIgnoreCase))
+                        { proIdx = i; break; }
+                    }
+                    _cboProvider.SelectedIndex = proIdx;
+                    _suppressProviderChange = false;
+
+                    _activeProviderId = (_editing.CloudProvider ?? "altare").ToLowerInvariant();
+                    _txtBucket.Text = _editing.Bucket ?? "";
+                    _txtAccessKey.Text = _editing.AccessKey ?? "";
+                    _txtSecretKey.Text = _editing.SecretKey ?? "";
+                    _txtEndpoint.Text = _editing.Endpoint ?? "";
+                    _txtRegion.Text = _editing.Region ?? "auto";
+                    _chkPathStyle.Checked = _editing.CloudPathStyle;
+                    _numQuotaGb.Value = Math.Max(0, Math.Min(100000, (decimal)_editing.CloudQuotaGb));
+                    SetDaysCombo(_editing.DefaultDays);
+                    _lblProviderTip.Text = CloudProviders.Presets[proIdx].Tip + "\n密钥保存：" + AppPaths.GetPreferredSecretPath();
+
+                    _lblFooterMsg.ForeColor = UiTheme.Success;
+                    _lblFooterMsg.Text = string.Format("✔ 已导入 {0} 套云商配置档案并写入本机密钥文件！", Math.Max(1, _profileDrafts.Count));
+                    ModernDialog.Show(this, "导入成功",
+                        string.Format("已从加密文件完整恢复 {0} 套云商密钥档案到本机并刷新当前界面。", Math.Max(1, _profileDrafts.Count)),
+                        ModernDialogType.Success);
+                }
+            }
+        }
+
         void OnExportEncClick(object sender, EventArgs e)
         {
             var cfg = CollectConfig();
-            if (!cfg.HasCloudCredentials()) { ModernDialog.Show(this, "未填写密钥", "请先填写完整的 Bucket / AK / SK。", ModernDialogType.Warning); return; }
+            if (!cfg.HasAnyCloudProfile()) { ModernDialog.Show(this, "未填写密钥", "请先填写完整的 Bucket / AK / SK。", ModernDialogType.Warning); return; }
             using (var dlg = new ExportEncDialog(cfg)) dlg.ShowDialog(this);
+        }
+
+        void BuildAccountSyncTab(TabPage page)
+        {
+            _cloudSync = new CloudSyncControl(() => CollectConfig(), ReloadAfterCloudRestore, false)
+            {
+                Dock = DockStyle.Fill
+            };
+            page.Controls.Add(_cloudSync);
+        }
+
+        void ReloadAfterCloudRestore()
+        {
+            _editing = AppConfig.LoadUnified();
+            _chkModFastCopy.Checked = _editing.Settings.EnableFastCopy;
+            _chkLocalFgWindow.Checked = _editing.LocalUseFgWindow;
+            _chkModAltare.Checked = _editing.Settings.EnableAltare;
+            _chkModUnlocker.Checked = _editing.Settings.EnableUnlocker;
+            _chkModQuick.Checked = _editing.Settings.EnableQuickTools;
+            _chkTopCopyPath.Checked = _editing.EnableTopCopyPath;
+            _chkFastCopyHotkeys.Checked = _editing.Settings.EnableFastCopyHotkeys;
+            if (_chkExplorerCtrlTakeover != null) _chkExplorerCtrlTakeover.Checked = _editing.Settings.EnableExplorerCtrlTakeover;
+            _chkClipGuard.Checked = _editing.Settings.EnableClipGuard;
+            _chkDaemonAutoCopy.Checked = _editing.DaemonAutoCopy;
+
+            InitTopMenuDraft();
+            InitHotkeyDraft();
+            InitProfileDrafts();
+
+            _suppressProviderChange = true;
+            int proIdx = 0;
+            for (int i = 0; i < CloudProviders.Presets.Length; i++)
+            {
+                if (string.Equals(CloudProviders.Presets[i].Id, _editing.CloudProvider, StringComparison.OrdinalIgnoreCase))
+                { proIdx = i; break; }
+            }
+            _cboProvider.SelectedIndex = proIdx;
+            _suppressProviderChange = false;
+
+            _activeProviderId = (_editing.CloudProvider ?? "altare").ToLowerInvariant();
+            _txtBucket.Text = _editing.Bucket ?? "";
+            _txtAccessKey.Text = _editing.AccessKey ?? "";
+            _txtSecretKey.Text = _editing.SecretKey ?? "";
+            _txtEndpoint.Text = _editing.Endpoint ?? "";
+            _txtRegion.Text = _editing.Region ?? "auto";
+            _chkPathStyle.Checked = _editing.CloudPathStyle;
+            _numQuotaGb.Value = Math.Max(0, Math.Min(100000, (decimal)_editing.CloudQuotaGb));
+            SetDaysCombo(_editing.DefaultDays);
+            _txtWorkerUrl.Text = _editing.WorkerBaseUrl ?? "";
+            _chkWorkerRaw.Checked = _editing.WorkerRawMode;
+            _txtFfmpegPath.Text = _editing.FfmpegPath ?? "";
+            _chkFfmpegDefault.Checked = _editing.FfmpegDefaultEnabled;
+            _chkBypassProxy.Checked = _editing.BypassSystemProxy;
+            if (_chkAutoUpdate != null) _chkAutoUpdate.Checked = !_editing.Settings.AutoCheckUpdates.HasValue || _editing.Settings.AutoCheckUpdates.Value;
+            _lblProviderTip.Text = CloudProviders.Presets[proIdx].Tip + "\n密钥保存：" + AppPaths.GetPreferredSecretPath();
+            _lblFooterMsg.ForeColor = UiTheme.Success;
+            _lblFooterMsg.Text = "✔ 已从云端加密备份恢复全部配置与密钥，并刷新本设置窗口。";
         }
 
         void OnSaveClick(object sender, EventArgs e)
         {
+            if (_cloudSync != null) _cloudSync.SaveInputs();
             var cfg = CollectConfig();
             try
             {

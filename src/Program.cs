@@ -41,6 +41,7 @@ namespace ContextToolbox
             Application.SetCompatibleTextRenderingDefault(false);
 
             string mode = "center";
+            bool justUpgraded = false;
             int? daysOverride = null;
             bool? compressOverride = null;
             string presetOverride = null;
@@ -80,7 +81,10 @@ namespace ContextToolbox
                 else if (!endOfFlags && low == "--undo") mode = "undo";
                 else if (!endOfFlags && low == "--settings-topmenu") mode = "settings-topmenu";
                 else if (!endOfFlags && low == "--settings-hotkeys") mode = "settings-hotkeys";
+                else if (!endOfFlags && (low == "--settings-sync" || low == "--account")) mode = "settings-sync";
                 else if (!endOfFlags && low == "--settings") mode = "settings";
+                else if (!endOfFlags && low == "--quit-daemon") mode = "quit-daemon";
+                else if (!endOfFlags && low == "--just-upgraded") justUpgraded = true;
                 else if (!endOfFlags && low == "--register-menu") mode = "register-menu";
                 else if (!endOfFlags && low == "--unregister-menu") mode = "unregister-menu";
                 else if (!endOfFlags && low == "--clean-legacy") mode = "clean-legacy";
@@ -105,6 +109,12 @@ namespace ContextToolbox
                 }
             }
 
+            if (mode == "quit-daemon")
+            {
+                if (DaemonClient.IsDaemonRunning())
+                    DaemonClient.SendCommand(new DaemonCommand { Action = "quit" }, false);
+                return;
+            }
             if (mode == "register-menu")
             {
                 RegistryMenuManager.ApplyMenus(ToolboxSettings.Load(), Application.ExecutablePath);
@@ -310,9 +320,12 @@ namespace ContextToolbox
 
             // 加载统一配置（如尚无云端密钥但有 config.enc，只在需要云端时提示解锁）
             var cfg = AppConfig.LoadUnified();
-            if (mode == "settings" || mode == "settings-hotkeys" || mode == "settings-topmenu")
+            if (mode == "settings" || mode == "settings-hotkeys" || mode == "settings-topmenu" || mode == "settings-sync")
             {
-                int sTab = (mode == "settings-hotkeys") ? 2 : (mode == "settings-topmenu" ? 1 : 0);
+                int sTab = 0;
+                if (mode == "settings-topmenu") sTab = 1;
+                else if (mode == "settings-hotkeys") sTab = 2;
+                else if (mode == "settings-sync") sTab = 5;
                 using (var dlg = new SettingsForm(cfg, sTab)) dlg.ShowDialog();
                 return;
             }
@@ -365,7 +378,7 @@ namespace ContextToolbox
                 return;
             }
 
-            Application.Run(new MainCenterForm(cfg, mode));
+            Application.Run(new MainCenterForm(cfg, mode, justUpgraded));
         }
 
         static void RunQuickShredFlow(List<string> targets)

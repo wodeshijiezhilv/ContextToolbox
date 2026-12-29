@@ -36,18 +36,8 @@ namespace ContextToolbox
         Button _btnResRefresh;
         Button _btnResMirrors;
 
-        // 中右：全工具箱 + V2rayN / SubProbe 统一加密云同步
-        TextBox _txtV2Dir;
-        ComboBox _cboSyncChannel;
-        TextBox _txtSyncTarget;
-        TextBox _txtWebDavUser;
-        TextBox _txtWebDavPass;
-        TextBox _txtSyncPwd;
-        CheckBox _chkScopeToolbox, _chkScopeAudit, _chkScopeV2rayN, _chkScopeSubProbe;
-        CheckBox _chkCloseV2OnRestore;
-        Label _lblSyncStatus;
-        Button _btnSyncPush;
-        Button _btnSyncPull;
+        // 中右：右键工具箱账号登录与配置加密云同步（复用 CloudSyncControl）
+        CloudSyncControl _cloudSync;
 
         public ProxyHubControl(Func<AppConfig> getAppConfig)
         {
@@ -346,138 +336,14 @@ namespace ContextToolbox
             cardRes.Controls.Add(resHeader);
 
             // -----------------------------------------------------------------
-            // 右卡：V2rayN + SubProbe 配置加密云同步（TableLayoutPanel 自适应）
+            // 右卡：右键工具箱账号登录与加密云同步（复用独立控件，支持顺带 V2rayN/SubProbe）
             // -----------------------------------------------------------------
             var cardSync = CreateCard(new Padding(5, 0, 0, 0));
-            cardSync.AutoScroll = true;
-
-            var syncTbl = new TableLayoutPanel
+            _cloudSync = new CloudSyncControl(_getAppConfig, () => RefreshAllState(false), true)
             {
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                ColumnCount = 3,
-                RowCount = 10,
-                BackColor = UiTheme.CardBg
+                Dock = DockStyle.Fill
             };
-            syncTbl.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 82F));
-            syncTbl.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            syncTbl.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 60F));
-
-            var lblSyncTitle = new Label
-            {
-                Dock = DockStyle.Fill,
-                Height = 26,
-                Font = UiTheme.FontBold(9.5F),
-                ForeColor = UiTheme.Purple,
-                TextAlign = ContentAlignment.MiddleLeft,
-                Text = "☁ 全工具箱 & V2rayN 统一加密云同步"
-            };
-            syncTbl.Controls.Add(lblSyncTitle, 0, 0);
-            syncTbl.SetColumnSpan(lblSyncTitle, 3);
-
-            var scopeFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 0, 0, 2) };
-            _chkScopeToolbox  = new CheckBox { AutoSize = true, Checked = true, Text = "工具箱设置+多云商密钥", Margin = new Padding(0, 2, 8, 2) };
-            _chkScopeAudit    = new CheckBox { AutoSize = true, Checked = true, Text = "SQLite密钥台账", Margin = new Padding(0, 2, 8, 2) };
-            _chkScopeV2rayN   = new CheckBox { AutoSize = true, Checked = true, Text = "V2rayN", Margin = new Padding(0, 2, 8, 2) };
-            _chkScopeSubProbe = new CheckBox { AutoSize = true, Checked = true, Text = "SubProbe", Margin = new Padding(0, 2, 0, 2) };
-            scopeFlow.Controls.AddRange(new Control[] { _chkScopeToolbox, _chkScopeAudit, _chkScopeV2rayN, _chkScopeSubProbe });
-            syncTbl.Controls.Add(scopeFlow, 0, 1);
-            syncTbl.SetColumnSpan(scopeFlow, 3);
-
-            syncTbl.Controls.Add(new Label { Dock = DockStyle.Fill, Text = "V2rayN 目录:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft }, 0, 2);
-            _txtV2Dir = new TextBox { Dock = DockStyle.Fill, Text = _hubCfg.V2rayNDir, Margin = new Padding(0, 3, 4, 3) };
-            var btnPickV2 = UiTheme.CreateButton("浏览", 0, 0, 54, 24, UiTheme.BtnNeutral, UiTheme.TextMain, false);
-            btnPickV2.Dock = DockStyle.Fill;
-            btnPickV2.Margin = new Padding(0, 2, 0, 2);
-            btnPickV2.Click += (s, e) =>
-            {
-                string d = FolderPicker.PickFolder("选择 V2rayN 根目录（包含 guiConfigs）");
-                if (!string.IsNullOrEmpty(d)) _txtV2Dir.Text = d;
-            };
-            syncTbl.Controls.Add(_txtV2Dir, 1, 2);
-            syncTbl.Controls.Add(btnPickV2, 2, 2);
-
-            syncTbl.Controls.Add(new Label { Dock = DockStyle.Fill, Text = "同步渠道:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft }, 0, 3);
-            _cboSyncChannel = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 3, 0, 3) };
-            _cboSyncChannel.Items.AddRange(new object[]
-            {
-                "S3 / Altare / R2（复用云端密钥）",
-                "WebDAV（坚果云 / Alist / Nextcloud）",
-                "本地 / OneDrive 加密包 (.enc)"
-            });
-            string sc = (_hubCfg.SyncChannel ?? "s3").ToLowerInvariant();
-            _cboSyncChannel.SelectedIndex = sc == "webdav" ? 1 : (sc == "local" ? 2 : 0);
-            _cboSyncChannel.SelectedIndexChanged += (s, e) => UpdateSyncChannelFields();
-            syncTbl.Controls.Add(_cboSyncChannel, 1, 3);
-            syncTbl.SetColumnSpan(_cboSyncChannel, 2);
-
-            syncTbl.Controls.Add(new Label { Dock = DockStyle.Fill, Text = "目标地址:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft }, 0, 4);
-            _txtSyncTarget = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
-            syncTbl.Controls.Add(_txtSyncTarget, 1, 4);
-            syncTbl.SetColumnSpan(_txtSyncTarget, 2);
-
-            syncTbl.Controls.Add(new Label { Dock = DockStyle.Fill, Text = "WebDAV 凭据:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft }, 0, 5);
-            var wdSplit = new TableLayoutPanel { Dock = DockStyle.Fill, Height = 28, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 2, 0, 2) };
-            wdSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            wdSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            _txtWebDavUser = new TextBox { Dock = DockStyle.Fill, Text = _hubCfg.WebDavUser ?? "", Margin = new Padding(0, 0, 4, 0) };
-            UiTheme.SetPlaceholder(_txtWebDavUser, "账号");
-            _txtWebDavPass = new TextBox { Dock = DockStyle.Fill, UseSystemPasswordChar = true, Margin = new Padding(4, 0, 0, 0) };
-            UiTheme.SetPlaceholder(_txtWebDavPass, "应用密码");
-            wdSplit.Controls.Add(_txtWebDavUser, 0, 0);
-            wdSplit.Controls.Add(_txtWebDavPass, 1, 0);
-            syncTbl.Controls.Add(wdSplit, 1, 5);
-            syncTbl.SetColumnSpan(wdSplit, 2);
-
-            syncTbl.Controls.Add(new Label { Dock = DockStyle.Fill, Text = "加密口令:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft }, 0, 6);
-            _txtSyncPwd = new TextBox { Dock = DockStyle.Fill, UseSystemPasswordChar = true, Margin = new Padding(0, 3, 0, 3) };
-            UiTheme.SetPlaceholder(_txtSyncPwd, "PBKDF2-SHA256 加密全套配置与密钥");
-            syncTbl.Controls.Add(_txtSyncPwd, 1, 6);
-            syncTbl.SetColumnSpan(_txtSyncPwd, 2);
-
-            _chkCloseV2OnRestore = new CheckBox
-            {
-                Dock = DockStyle.Fill,
-                Height = 26,
-                Checked = true,
-                Text = "还原前自动关闭运行中的 V2rayN（防止库锁死）"
-            };
-            syncTbl.Controls.Add(_chkCloseV2OnRestore, 0, 7);
-            syncTbl.SetColumnSpan(_chkCloseV2OnRestore, 3);
-
-            var syncBtnSplit = new TableLayoutPanel { Dock = DockStyle.Fill, Height = 38, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 4, 0, 4) };
-            syncBtnSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            syncBtnSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-
-            _btnSyncPush = UiTheme.CreateButton("⬆ 无锁热备加密上传", 0, 0, 140, 32, UiTheme.Primary, Color.White, true);
-            _btnSyncPush.Dock = DockStyle.Fill;
-            _btnSyncPush.Margin = new Padding(0, 0, 4, 0);
-            _btnSyncPush.Click += OnSyncPush;
-
-            _btnSyncPull = UiTheme.CreateButton("⬇ 拉取解密安全还原", 0, 0, 140, 32, UiTheme.Success, Color.White, true);
-            _btnSyncPull.Dock = DockStyle.Fill;
-            _btnSyncPull.Margin = new Padding(4, 0, 0, 0);
-            _btnSyncPull.Click += OnSyncPull;
-
-            syncBtnSplit.Controls.Add(_btnSyncPush, 0, 0);
-            syncBtnSplit.Controls.Add(_btnSyncPull, 1, 0);
-            syncTbl.Controls.Add(syncBtnSplit, 0, 8);
-            syncTbl.SetColumnSpan(syncBtnSplit, 3);
-
-            _lblSyncStatus = new Label
-            {
-                Dock = DockStyle.Fill,
-                AutoSize = true,
-                MaximumSize = new Size(360, 0),
-                Font = UiTheme.FontRegular(8.1F),
-                ForeColor = UiTheme.TextSub,
-                Padding = new Padding(0, 4, 0, 0),
-                Text = "• SQLite 库均采用 VACUUM INTO 无锁热备；新电脑安装右键工具箱.exe后输口令即可一键还原全部配置与密钥。"
-            };
-            syncTbl.Controls.Add(_lblSyncStatus, 0, 9);
-            syncTbl.SetColumnSpan(_lblSyncStatus, 3);
-
-            cardSync.Controls.Add(syncTbl);
+            cardSync.Controls.Add(_cloudSync);
 
             bottomSplit.Controls.Add(cardRes, 0, 0);
             bottomSplit.Controls.Add(cardSync, 1, 0);
@@ -485,53 +351,23 @@ namespace ContextToolbox
             rootLayout.Controls.Add(cardLauncher, 0, 0);
             rootLayout.Controls.Add(bottomSplit, 0, 1);
             Controls.Add(rootLayout);
-
-            UpdateSyncChannelFields();
         }
 
-        void UpdateSyncChannelFields()
+        public void RefreshSyncState()
         {
-            int idx = _cboSyncChannel.SelectedIndex;
-            if (idx == 0)
+            SafeUi(() =>
             {
-                _txtSyncTarget.Text = V2rayNSyncEngine.DefaultS3Key;
-                _txtSyncTarget.ReadOnly = true;
-                _txtWebDavUser.Enabled = false;
-                _txtWebDavPass.Enabled = false;
-            }
-            else if (idx == 1)
-            {
-                _txtSyncTarget.ReadOnly = false;
-                _txtSyncTarget.Text = string.IsNullOrEmpty(_hubCfg.WebDavUrl) ? "https://dav.jianguoyun.com/dav/v2rayn_sync.enc" : _hubCfg.WebDavUrl;
-                _txtWebDavUser.Enabled = true;
-                _txtWebDavPass.Enabled = true;
-            }
-            else
-            {
-                _txtSyncTarget.ReadOnly = false;
-                _txtSyncTarget.Text = _hubCfg.LocalSyncFile ?? "";
-                _txtWebDavUser.Enabled = false;
-                _txtWebDavPass.Enabled = false;
-            }
+                if (_cloudSync != null) _cloudSync.RefreshState();
+            });
         }
 
         void SaveHubInputs()
         {
+            if (_cloudSync != null) _cloudSync.SaveInputs();
+            _hubCfg = ProxyHubConfig.Load();
             _hubCfg.ProxyMode = _cboProxyMode.SelectedIndex == 1 ? "manual" : "auto";
             _hubCfg.ManualProxy = _txtManualProxy.Text.Trim();
             _hubCfg.NoProxy = _txtNoProxy.Text.Trim();
-            _hubCfg.V2rayNDir = _txtV2Dir.Text.Trim();
-            int ch = _cboSyncChannel.SelectedIndex;
-            _hubCfg.SyncChannel = ch == 1 ? "webdav" : (ch == 2 ? "local" : "s3");
-            if (ch == 1)
-            {
-                _hubCfg.WebDavUrl = _txtSyncTarget.Text.Trim();
-                _hubCfg.WebDavUser = _txtWebDavUser.Text.Trim();
-            }
-            else if (ch == 2)
-            {
-                _hubCfg.LocalSyncFile = _txtSyncTarget.Text.Trim();
-            }
             _hubCfg.Save();
         }
 
@@ -549,6 +385,7 @@ namespace ContextToolbox
         public void RefreshAllState(bool fetchRemoteManifest)
         {
             RefreshProxyAndSubProbeBadge();
+            RefreshSyncState();
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 var list = ResourceCenterEngine.LoadCatalog(_hubCfg, fetchRemoteManifest, msg =>
@@ -848,94 +685,6 @@ namespace ContextToolbox
                 dlg.Controls.AddRange(new Control[] { l0, t0, l1, t1, l2, t2, btnOk });
                 if (dlg.ShowDialog(FindForm()) == DialogResult.OK) RefreshAllState(true);
             }
-        }
-
-        SyncScopeOptions ReadSyncScope()
-        {
-            return new SyncScopeOptions
-            {
-                IncludeToolboxConfig = _chkScopeToolbox == null || _chkScopeToolbox.Checked,
-                IncludeAuditDb = _chkScopeAudit == null || _chkScopeAudit.Checked,
-                IncludeV2rayN = _chkScopeV2rayN == null || _chkScopeV2rayN.Checked,
-                IncludeSubProbe = _chkScopeSubProbe == null || _chkScopeSubProbe.Checked
-            };
-        }
-
-        void OnSyncPush(object sender, EventArgs e)
-        {
-            SaveHubInputs();
-            string pwd = _txtSyncPwd.Text;
-            string wdPass = _txtWebDavPass.Text;
-            var scope = ReadSyncScope();
-            var appCfg = _getAppConfig != null ? _getAppConfig() : AppConfig.LoadUnified();
-            _btnSyncPush.Enabled = false;
-            _btnSyncPull.Enabled = false;
-            _lblSyncStatus.Text = "正在执行无锁快照、PBKDF2 加密并上传...";
-
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                try
-                {
-                    string msg;
-                    V2rayNSyncEngine.PushBackup(appCfg, _hubCfg, pwd, wdPass, scope, out msg);
-                    SafeUi(() =>
-                    {
-                        _btnSyncPush.Enabled = true;
-                        _btnSyncPull.Enabled = true;
-                        _lblSyncStatus.Text = "✅ " + msg;
-                        ModernDialog.Show(FindForm(), "配置加密同步成功", msg, ModernDialogType.Success);
-                    });
-                }
-                catch (Exception ex)
-                {
-                    SafeUi(() =>
-                    {
-                        _btnSyncPush.Enabled = true;
-                        _btnSyncPull.Enabled = true;
-                        _lblSyncStatus.Text = "❌ 备份失败：" + ex.Message;
-                        ModernDialog.Show(FindForm(), "备份失败", ex.Message, ModernDialogType.Error);
-                    });
-                }
-            });
-        }
-
-        void OnSyncPull(object sender, EventArgs e)
-        {
-            SaveHubInputs();
-            string pwd = _txtSyncPwd.Text;
-            string wdPass = _txtWebDavPass.Text;
-            bool closeV2 = _chkCloseV2OnRestore.Checked;
-            var scope = ReadSyncScope();
-            var appCfg = _getAppConfig != null ? _getAppConfig() : AppConfig.LoadUnified();
-            _btnSyncPush.Enabled = false;
-            _btnSyncPull.Enabled = false;
-            _lblSyncStatus.Text = "正在拉取密文、校验 MAC 并还原配置...";
-
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                try
-                {
-                    string msg;
-                    V2rayNSyncEngine.PullAndRestore(appCfg, _hubCfg, pwd, wdPass, scope, closeV2, out msg);
-                    SafeUi(() =>
-                    {
-                        _btnSyncPush.Enabled = true;
-                        _btnSyncPull.Enabled = true;
-                        _lblSyncStatus.Text = "✅ " + msg;
-                        ModernDialog.Show(FindForm(), "配置还原成功", msg, ModernDialogType.Success);
-                    });
-                }
-                catch (Exception ex)
-                {
-                    SafeUi(() =>
-                    {
-                        _btnSyncPush.Enabled = true;
-                        _btnSyncPull.Enabled = true;
-                        _lblSyncStatus.Text = "❌ 还原失败：" + ex.Message;
-                        ModernDialog.Show(FindForm(), "还原失败", ex.Message, ModernDialogType.Error);
-                    });
-                }
-            });
         }
     }
 }

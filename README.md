@@ -3,7 +3,9 @@
 > **纯 C#（`.NET Framework 4.x`）零外部依赖 · 单文件安装器仅 ~300 KB · 免管理员权限 · 单系统托盘守护 · 全目录绿色自包含**
 
 一款为 Windows 10 / 11 打造的**一站式右键效率中心、多线程文件引擎、多云商 S3 分享管理与代理运维伴侣**。  
-下载单个 **`右键工具箱.exe`**，双击选择任意磁盘（如 `D:\右键工具箱`），1 秒释放全套功能与自包含目录——换电脑打包带走或云端加密同步即可无缝复原。
+下载单个 **`ContextToolbox_amd64-Setup.exe`**（或便携版 **`右键工具箱.exe`**），双击选择任意磁盘（如 `D:\右键工具箱`），1 秒释放全套功能与自包含目录——换电脑打包带走或云端加密同步即可无缝复原。
+
+> **📢 个人开源项目声明（MIT License）**：本项目为个人日常自制效率开源工具（源码全量公开，支持 Windows 原生 `csc.exe` 一键从源码独立编译）。默认内置的 Auth Broker（`https://auth.wodeshijiezhilu.cc.cd`）仅作示例便利，公网部署或高并发建议自行替换为你自己的 OAuth 中转服务；本软件按“现状（AS IS）”提供，使用前请确认并核对自身 S3 / 网盘凭据与数据安全。
 
 ---
 
@@ -29,11 +31,11 @@
 
 ## 🚀 普通用户快速上手（免安装任何运行环境）
 
-1. 前往本仓库 **Releases** 页面，下载最新单文件安装包 **`右键工具箱.exe`**（仅 ~300 KB，免 Python、免 .NET SDK）。
-2. 双击运行 **`右键工具箱.exe`**：
-   - 点击快捷磁盘按钮选择安装路径（如 **`D:\右键工具箱`**）；
-   - 默认勾选 **「安装前自动卸载旧版散装工具」**（如有旧版散装 FastCopy / Altare / 项目打包脚本，会自动清理重复右键菜单与旧自启，**保留你的配置与历史数据**）；
-   - 点击 **「🚀 一键安装并初始化」**，1 秒完成目录初始化、右键菜单注册与单托盘守护启动。
+1. 前往本仓库 **Releases** 页面，下载最新单文件安装包 **`ContextToolbox_amd64-Setup.exe`**（仅 ~350 KB，免 Python、免 .NET SDK）。
+2. 双击运行 **`ContextToolbox_amd64-Setup.exe`**：
+   - **首次安装**：点击快捷磁盘按钮选择安装路径（如 **`D:\右键工具箱`**），默认勾选清理早期散装旧版脚本（保留历史记录），点击 **「🚀 一键安装并初始化」**；
+   - **覆盖升级**：安装向导会自动识别本机已安装路径并进入 **「🔄 就地无损升级」** 模式，升级前自动退守进程并备份配置到 `backups\pre_upgrade_*`，**100% 保留原有设置、多云商密钥、OAuth 账号与 SQLite 台账**（也支持一键跨目录迁移数据）；
+   - **在线自动更新**：日常可在主控中心顶栏点击 **「🔄 检查更新」**（或由工具箱每日静默检查），校验 `SHA256SUMS.txt` 后一键无损热覆盖升级。
 3. **随时按 `F10`** 一键呼出工具箱控制中心，或在任意文件 / 文件夹 / 桌面空白处点击右键使用 **「右键菜单工具箱」**。
 
 ---
@@ -50,7 +52,7 @@
 
 ### 2. ☁ 多云商 S3 对象存储分享（一键切换桶）
 - **支持主流 S3 兼容存储**：**Altare U3**、**Cloudflare R2**、**Oracle Cloud 甲骨文云**、**AWS S3 / 阿里云 OSS / 腾讯云 COS**、**MinIO / 自建存储**。
-- **各平台凭证独立档案**：在「⚙ 统一设置 → 云端存储(S3)」分别为不同云商保存独立 Bucket / AK / SK / Endpoint / 配额 / Worker，切换平台互不覆盖；在「☁ 云端存储管理」页直接通过 **「云端服务」下拉框一键秒切桶并刷新列表**。
+- **各平台凭证独立档案与加密导入/导出**：在「⚙ 统一设置 → ☁ S3存储」分别为不同云商保存独立 Bucket / AK / SK / Endpoint / 配额 / Worker，切换平台互不覆盖；支持底部 **「📥 导入 config.enc」 / 「🔐 导出 config.enc」** 跨机一键恢复多云商档案（带覆盖前二次确认），并在「☁ 云端存储管理」页通过下拉框一键秒切桶。
 - **视频分享一条龙**：后台分片流式上传、可选 **FFmpeg 4 档预设压缩**（`H.264 + yuv420p + faststart`，手机微信秒播）、原生预签名链接 / 自建 Cloudflare Worker 短链、未完成分片残片一键清理。
 
 ### 3. 🔓 文件占用检测与解锁（Unlocker · 零驱动）
@@ -67,9 +69,11 @@
     - **SubProbe 节点纯净度 & AI 解锁清洗引擎**（免 Python 环境独立包：防 403 多 CDN 测速 + IP 纯净度 `S/A/B/C/D` 分级 + ChatGPT/Claude/Gemini/Antigravity/OpenCode 解锁 + 勾选复制与本地分组订阅 `/sub/all` `/sub/ai` `/sub/selected`）
     - **sing-box 锁定兼容核心**、**V2rayN**、**Throne**
     - **Windows 右键管理（蓝点lilac `ContextMenuManager`）**：顶部一键 **「🧹 系统右键管理」** 直接打开或 1 秒自动下载，轻松治理系统里其他杂乱右键菜单。
-- **☁ 全工具箱 & V2rayN 统一加密云同步**：
-  - 自由勾选同步范围：**工具箱设置 + 多云商密钥**、**SQLite 密钥台账**、**V2rayN 配置（`VACUUM INTO` 无锁热备 `guiNDB.db`）**、**SubProbe 订阅与精选节点**；
-  - 全程采用 **PBKDF2-HMAC-SHA256（600,000 次迭代）+ HMAC-SHA256-CTR + Encrypt-then-MAC** 端到端加密，支持 **S3（直接复用已配 Altare/R2）**、**WebDAV（坚果云/Alist/Nextcloud）** 与 **本地/OneDrive 加密单文件**。
+- **🔑 右键工具箱账号登录与全套加密云同步（支持顺带 V2rayN / SubProbe）**：
+  - 可从主控中心顶栏 **「🔑 账号与同步」** 或 **「⚙ 统一设置 → 🔑 账号与云同步」** 直达（也在代理中心保留快捷入口）；
+  - 自由勾选同步范围：**工具箱设置 + 多云商密钥 + 外置右键**、**图片混淆密钥库 & 台账**、可选顺带 **V2rayN（`VACUUM INTO` 无锁热备 `guiNDB.db`）** 与 **SubProbe 订阅配置**；
+  - 支持 **7 大同步渠道**：**S3 对象存储（复用设置）**、**WebDAV（坚果云 / Alist / Nextcloud）**、**OneDrive / Google Drive / 百度网盘 / Dropbox（OAuth 浏览器扫码/登录一键绑定）** 以及 **本地加密包（`.enc`）**；
+  - 凭据与口令均通过 **Windows DPAPI（`CryptProtectData`）** 本机加密保存；云端密文采用 **PBKDF2-HMAC-SHA256（600,000 次迭代）+ HMAC-SHA256-CTR + Encrypt-then-MAC**，并支持 **时间戳多版本备份列表（查看 / 恢复指定版本 / 删除）** 与还原前自动写入 `backups\` 回滚快照。
 
 ### 5. 🖼 图片无损混淆 & 实用整理工具箱
 - **图片无损混淆 / 解混淆**：支持 `JIGSAW`（拼图置乱）、`HILBERT`（希尔伯特曲线）、`XOR_NOISE`（像素流异或）、`SCANLINE`（扫描线置换）。默认输出到原图同目录并自动命名 **`A_混淆_时间戳.png` / `A_还原_时间戳.png`**；每次处理自动写入 SQLite 密钥台账（`toolbox_audit.db`），点击 **「📜 历史与密钥查询」** 随时找回忘记的密钥并一键回填还原！
@@ -108,15 +112,16 @@ D:\右键工具箱\
 ├── ClipGuard.exe / ClipProbe.exe # 剪贴板守护与取证工具
 ├── portable.marker             # 绿色便携模式标记（存在即全部数据落盘本目录）
 ├── config\
-│   └── secrets.local.json      # 多云商 S3 独立密钥档案（绝不随安装包分发）
+│   ├── secrets.local.json      # 多云商 S3 独立密钥档案（绝不随安装包分发）
+│   └── cloud_accounts.json     # OAuth 云盘令牌与同步口令（Win32 DPAPI 本机加密）
 ├── data\
-│   ├── settings.json           # 模块开关、快捷键、外置右键偏好
+│   ├── settings.json           # 模块开关、快捷键、外置右键、更新偏好
 │   ├── proxy_hub.json          # 代理策略、白名单、镜像源与同步配置
 │   ├── toolbox_audit.db        # SQLite 统一操作台账与图片混淆密钥备忘库
 │   └── undo_tree.db            # SQLite 持久化撤销树数据库
 ├── logs\                       # 守护日志与剪贴板日志
 ├── modules\                    # 资源下载中心组件（SubProbe / sing-box / V2rayN / ContextMenuManager）
-└── backups\                    # 本地加密快照备份目录
+└── backups\                    # 本地加密快照、回滚点与 pre_upgrade_* 升级前自动备份
 ```
 
 ---
@@ -141,7 +146,9 @@ D:\右键工具箱\
 ```
 
 产物位于：
-- `dist\右键工具箱.exe`（以及同版 `ContextToolbox-Setup.exe`，~300 KB 单文件图形化便携安装器）
+- `dist\ContextToolbox_amd64-Setup.exe`（及根目录同版安装包、`dist\右键工具箱.exe`，支持首次便携安装与就地无损升级 / `--silent-upgrade`）
+- `dist\ContextToolbox-vX.Y.Z-win64-bin.zip`（用于 GitHub Releases 自动联网更新的纯二进制更新包）
+- `dist\SHA256SUMS.txt`（各发行产物 SHA-256 校验摘要，自动更新器强制校验）
 - `dist\ContextToolbox.exe` + `FastCopyEngine.exe` + `ClipGuard.exe` + `ClipProbe.exe`
 
 ### 配合发布 SubProbe 到资源下载中心（可选）
