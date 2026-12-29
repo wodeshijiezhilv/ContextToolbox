@@ -80,10 +80,97 @@ namespace ContextToolbox
             else tb.HandleCreated += (s, e) => apply();
         }
 
+        public static float GetDpiScale(Control c)
+        {
+            try
+            {
+                using (var g = c != null ? c.CreateGraphics() : Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    float s = g.DpiX / 96.0F;
+                    return (s > 1.01F && s <= 4.0F) ? s : 1.0F;
+                }
+            }
+            catch { return 1.0F; }
+        }
+
+        public static int ScalePx(Control c, int px)
+        {
+            return (int)Math.Round(px * GetDpiScale(c));
+        }
+
+        static void ScaleListViewColumns(Control root, float scale)
+        {
+            foreach (Control child in root.Controls)
+            {
+                var lv = child as ListView;
+                if (lv != null)
+                {
+                    foreach (ColumnHeader col in lv.Columns)
+                        col.Width = Math.Max(24, (int)Math.Round(col.Width * scale));
+                }
+                if (child.HasChildren) ScaleListViewColumns(child, scale);
+            }
+        }
+
+        public static void ApplyCleanDpiAndClamp(Form f)
+        {
+            if (f == null || f.IsDisposed) return;
+            float scale = GetDpiScale(f);
+            Rectangle wa = Screen.FromControl(f).WorkingArea;
+
+            if (scale > 1.01F)
+            {
+                Size origMin = f.MinimumSize;
+                f.MinimumSize = Size.Empty;
+                f.SuspendLayout();
+                try
+                {
+                    f.Scale(new SizeF(scale, scale));
+                    ScaleListViewColumns(f, scale);
+                }
+                finally
+                {
+                    f.ResumeLayout(true);
+                }
+                if (origMin != Size.Empty)
+                {
+                    f.MinimumSize = new Size(
+                        Math.Min((int)Math.Round(origMin.Width * scale), Math.Max(320, wa.Width - 20)),
+                        Math.Min((int)Math.Round(origMin.Height * scale), Math.Max(240, wa.Height - 20)));
+                }
+            }
+
+            // 防止高缩放/小分辨率笔记本屏幕下窗口溢出屏幕或被任务栏遮挡
+            int maxW = Math.Max(360, wa.Width - 16);
+            int maxH = Math.Max(280, wa.Height - 16);
+            bool clamped = false;
+            int newW = f.Width;
+            int newH = f.Height;
+            if (newW > maxW) { newW = maxW; clamped = true; }
+            if (newH > maxH) { newH = maxH; clamped = true; }
+
+            if (clamped)
+            {
+                if (f.MinimumSize.Width > newW || f.MinimumSize.Height > newH)
+                    f.MinimumSize = new Size(Math.Min(f.MinimumSize.Width, newW), Math.Min(f.MinimumSize.Height, newH));
+                if (f.FormBorderStyle == FormBorderStyle.FixedDialog || f.FormBorderStyle == FormBorderStyle.FixedSingle)
+                    f.AutoScroll = true;
+                f.Size = new Size(newW, newH);
+            }
+
+            // 确保窗口完全位于当前屏幕工作区内
+            if (f.StartPosition == FormStartPosition.CenterScreen || f.StartPosition == FormStartPosition.CenterParent || clamped)
+            {
+                int left = wa.Left + Math.Max(0, (wa.Width - f.Width) / 2);
+                int top = wa.Top + Math.Max(0, (wa.Height - f.Height) / 2);
+                f.Location = new Point(left, top);
+            }
+        }
+
         public static void ApplyFormBase(Form f)
         {
-            f.AutoScaleMode = AutoScaleMode.Dpi;
-            f.AutoScaleDimensions = new SizeF(96F, 96F);
+            // 禁止在控件尚未添加完之前做半吊子 DPI 缩放；统一在 Load 时整体等比缩放并钳制到屏幕工作区
+            f.AutoScaleMode = AutoScaleMode.None;
             f.Font = FontRegular(9F);
             f.BackColor = Bg;
             f.ForeColor = TextMain;
@@ -93,6 +180,13 @@ namespace ContextToolbox
                 if (appIcon != null) f.Icon = appIcon;
             }
             catch { }
+            bool dpiApplied = false;
+            f.Load += (s, e) =>
+            {
+                if (dpiApplied) return;
+                dpiApplied = true;
+                ApplyCleanDpiAndClamp(f);
+            };
         }
 
         public static Button CreateButton(string text, int x, int y, int w, int h, Color bg, Color fg, bool bold)

@@ -582,7 +582,9 @@ namespace ContextToolbox
             _isExpanded = !_isExpanded;
             _logPanel.Visible = _isExpanded;
             _btnToggleLog.Text = _isExpanded ? "收起日志 ▲" : "展开日志 ▼";
-            ClientSize = new Size(FormWidth, _isExpanded ? ExpandedHeight : CompactHeight);
+            int targetH = UiTheme.ScalePx(this, _isExpanded ? ExpandedHeight : CompactHeight);
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            ClientSize = new Size(ClientSize.Width, Math.Min(targetH, Math.Max(260, wa.Height - 60)));
         }
 
         void SaveAutoCloseSettings()

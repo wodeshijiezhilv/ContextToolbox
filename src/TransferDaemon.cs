@@ -1,4 +1,4 @@
-﻿// TransferDaemon.cs
+// TransferDaemon.cs
 // 统一单托盘守护进程 + 双泳道任务队列引擎（LocalLane 本地磁盘泳道 + CloudLane 云端上传泳道）
 // 特性：
 //   - 一个系统托盘图标统一接管：FastCopy 全局热键 (Alt+C/X/V) + 本地极速队列 + Altare 云端压缩上传队列
@@ -286,7 +286,7 @@ namespace ContextToolbox
             _hotkeys.OnUndo += ExecuteExplorerUndo;
             _hotkeys.OnUnlock += ExecuteExplorerQuickUnlock;
             _hotkeys.OnShred += ExecuteExplorerQuickShred;
-            _hotkeys.OnOpenCenter += () => LaunchSelf("--center");
+            _hotkeys.OnOpenCenter += ToggleControlCenter;
             _hotkeys.Apply(_cfg.Settings);
 
             // 统一托盘菜单（完整保留 Fastcopy 监控、断环与日志系统）
@@ -538,6 +538,57 @@ namespace ContextToolbox
             catch
             {
                 ExplorerShortcutHook.ReplayNativeCtrlV();
+            }
+        }
+
+        delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        void ToggleControlCenter()
+        {
+            const uint WM_CLOSE = 0x0010;
+            const int SW_RESTORE = 9;
+            try
+            {
+                var found = new List<IntPtr>();
+                EnumWindows((hWnd, lp) =>
+                {
+                    if (!IsWindowVisible(hWnd)) return true;
+                    var sb = new StringBuilder(128);
+                    if (GetWindowText(hWnd, sb, sb.Capacity) > 0)
+                    {
+                        string title = sb.ToString();
+                        if (title.StartsWith("右键菜单工具箱 — 统一控制中心", StringComparison.Ordinal))
+                            found.Add(hWnd);
+                    }
+                    return true;
+                }, IntPtr.Zero);
+
+                if (found.Count > 0)
+                {
+                    // 若最小化在任务栏则先还原置顶；若已展开显示则再次按快捷键立即关闭收起（绝不重复多开）
+                    if (found.Count == 1 && IsIconic(found[0]))
+                    {
+                        ShowWindow(found[0], SW_RESTORE);
+                        SetForegroundWindow(found[0]);
+                    }
+                    else
+                    {
+                        foreach (var h in found) PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                    }
+                    return;
+                }
+                LaunchSelf("--center");
+            }
+            catch
+            {
+                LaunchSelf("--center");
             }
         }
 

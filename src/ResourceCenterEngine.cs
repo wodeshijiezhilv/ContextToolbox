@@ -1,4 +1,4 @@
-﻿// ResourceCenterEngine.cs
+// ResourceCenterEngine.cs
 // 右键菜单工具箱 — 资源下载中心（多直链容错与加速 + SHA256 校验 + 自动解压 + SubProbe 后台服务管理）
 using System;
 using System.Collections.Generic;
@@ -73,14 +73,18 @@ namespace ContextToolbox
                 {
                     Id = "subprobe",
                     Name = "SubProbe 节点纯净度 & AI解锁引擎",
-                    Version = "0.2.0",
+                    Version = "0.2.1",
                     Description = "免 Python 环境独立包：防403测速 + IP纯净度S/A/B/C/D + AI/Antigravity/OpenCode 解锁 + 本地订阅",
-                    Filename = "SubProbe-v0.2.0-win64.zip",
+                    Filename = "SubProbe-v0.2.1-win64.zip",
                     Sha256 = "",
                     EntryExe = "SubProbe.exe",
                     LaunchArgs = "serve --open",
                     InstallSubdir = "subprobe",
-                    Urls = new List<string>()
+                    Urls = new List<string>
+                    {
+                        "https://github.com/wodeshijiezhilv/SubProbe/releases/latest/download/SubProbe-win64.zip",
+                        "https://github.com/wodeshijiezhilv/SubProbe/releases/download/v0.2.1/SubProbe-v0.2.1-win64.zip"
+                    }
                 },
                 new ResourcePackageItem
                 {
@@ -153,7 +157,21 @@ namespace ContextToolbox
         public static List<ResourcePackageItem> LoadCatalog(ProxyHubConfig cfg, bool tryRemoteManifest, Action<string> onLog)
         {
             var items = GetDefaultCatalog();
-            // 自动补充本地工作区打包好的 SubProbe zip 与 manifest（方便本机免上传直接装）
+            // 优先填入用户在设置里手动保存的 SubProbe 直链（支持 GitHub Release / CF R2 / Alist 等）
+            if (cfg != null && !string.IsNullOrEmpty(cfg.SubProbeDirectUrl))
+            {
+                var sp = items.Find(x => x.Id == "subprobe");
+                if (sp != null)
+                {
+                    if (sp.Urls == null) sp.Urls = new List<string>();
+                    foreach (string line in cfg.SubProbeDirectUrl.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string u = line.Trim();
+                        if (!string.IsNullOrEmpty(u) && !sp.Urls.Contains(u)) sp.Urls.Add(u);
+                    }
+                }
+            }
+            // 自动补充本地工作区或 OneDrive 同步目录中打包好的 SubProbe zip 与 manifest
             TryMergeLocalSubProbeManifest(items);
 
             if (tryRemoteManifest && cfg != null && cfg.ManifestUrls != null && cfg.ManifestUrls.Count > 0)
@@ -189,24 +207,39 @@ namespace ContextToolbox
         {
             try
             {
+                var candidateParents = new List<string>();
                 string srcDir = AppPaths.GetSourceDir();
-                string parent = !string.IsNullOrEmpty(srcDir) ? Path.GetDirectoryName(srcDir) : "";
-                if (string.IsNullOrEmpty(parent)) return;
-                string mf = Path.Combine(parent, "SubProbe", "dist", "manifest.json");
-                if (!File.Exists(mf)) return;
-                byte[] bytes = File.ReadAllBytes(mf);
-                var local = ParseManifest(bytes);
-                if (local == null || local.Packages == null) return;
-                foreach (var p in local.Packages)
+                if (!string.IsNullOrEmpty(srcDir))
                 {
-                    string localZip = Path.Combine(parent, "SubProbe", "dist", p.Filename ?? "");
-                    if (File.Exists(localZip))
-                    {
-                        if (p.Urls == null) p.Urls = new List<string>();
-                        p.Urls.Insert(0, localZip); // 本地包优先
-                    }
+                    string p = Path.GetDirectoryName(srcDir);
+                    if (!string.IsNullOrEmpty(p)) candidateParents.Add(p);
                 }
-                MergePackages(catalog, local.Packages);
+                foreach (string envVar in new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" })
+                {
+                    string od = Environment.GetEnvironmentVariable(envVar);
+                    if (!string.IsNullOrEmpty(od) && Directory.Exists(od))
+                        candidateParents.Add(Path.Combine(od, "【自制脚本合集】"));
+                }
+
+                foreach (string parent in candidateParents)
+                {
+                    string mf = Path.Combine(parent, "SubProbe", "dist", "manifest.json");
+                    if (!File.Exists(mf)) continue;
+                    byte[] bytes = File.ReadAllBytes(mf);
+                    var local = ParseManifest(bytes);
+                    if (local == null || local.Packages == null) continue;
+                    foreach (var p in local.Packages)
+                    {
+                        string localZip = Path.Combine(parent, "SubProbe", "dist", p.Filename ?? "");
+                        if (File.Exists(localZip))
+                        {
+                            if (p.Urls == null) p.Urls = new List<string>();
+                            p.Urls.Insert(0, localZip);
+                        }
+                    }
+                    MergePackages(catalog, local.Packages);
+                    return;
+                }
             }
             catch { }
         }

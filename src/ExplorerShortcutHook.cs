@@ -23,10 +23,14 @@ namespace ContextToolbox
         const int WH_KEYBOARD_LL = 13;
         const int WM_KEYDOWN = 0x0100;
         const int WM_SYSKEYDOWN = 0x0104;
-        const uint LLKHF_INJECTED = 0x00000010;
         const uint CF_HDROP = 15;
+        // 仅用于识别本程序自身 ReplayNativeCtrlV() 补发的按键，不再误伤 UU远程/ToDesk/向日葵/RDP 等远程软件注入按键
+        const uint SELF_INJECT_MAGIC = 0x43544256; // "CTBV"
+        static readonly IntPtr SelfInjectMagicPtr = new IntPtr(unchecked((int)SELF_INJECT_MAGIC));
 
         const int VK_CONTROL = 0x11;
+        const int VK_LCONTROL = 0xA2;
+        const int VK_RCONTROL = 0xA3;
         const int VK_MENU = 0x12; // Alt
         const int VK_SHIFT = 0x10;
         const int VK_LWIN = 0x5B;
@@ -77,6 +81,9 @@ namespace ContextToolbox
 
         [DllImport("user32.dll")]
         static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll")]
+        static extern short GetKeyState(int vKey);
 
         [DllImport("user32.dll")]
         static extern IntPtr GetForegroundWindow();
@@ -134,11 +141,15 @@ namespace ContextToolbox
             }
         }
 
-        static bool IsDown(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+        static bool IsDown(int vk)
+        {
+            return ((GetAsyncKeyState(vk) & 0x8000) != 0) || ((GetKeyState(vk) & 0x8000) != 0);
+        }
 
         static bool IsPureCtrlPressed()
         {
-            return IsDown(VK_CONTROL) && !IsDown(VK_MENU) && !IsDown(VK_SHIFT) && !IsDown(VK_LWIN) && !IsDown(VK_RWIN);
+            bool ctrl = IsDown(VK_CONTROL) || IsDown(VK_LCONTROL) || IsDown(VK_RCONTROL);
+            return ctrl && !IsDown(VK_MENU) && !IsDown(VK_SHIFT) && !IsDown(VK_LWIN) && !IsDown(VK_RWIN);
         }
 
         static bool IsExplorerFileListFocused()
@@ -178,7 +189,7 @@ namespace ContextToolbox
                 try
                 {
                     var info = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
-                    if ((info.flags & LLKHF_INJECTED) == 0)
+                    if (info.dwExtraInfo != SelfInjectMagicPtr)
                     {
                         uint vk = info.vkCode;
                         if ((vk == 'C' || vk == 'X' || vk == 'V' || vk == 'Z') && IsPureCtrlPressed())
@@ -225,10 +236,11 @@ namespace ContextToolbox
         {
             try
             {
-                keybd_event((byte)VK_CONTROL, 0, 0, UIntPtr.Zero);
-                keybd_event((byte)'V', 0, 0, UIntPtr.Zero);
-                keybd_event((byte)'V', 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-                keybd_event((byte)VK_CONTROL, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+                var magic = new UIntPtr(SELF_INJECT_MAGIC);
+                keybd_event((byte)VK_CONTROL, 0, 0, magic);
+                keybd_event((byte)'V', 0, 0, magic);
+                keybd_event((byte)'V', 0, KEYEVENTF_KEYUP, magic);
+                keybd_event((byte)VK_CONTROL, 0, KEYEVENTF_KEYUP, magic);
             }
             catch { }
         }

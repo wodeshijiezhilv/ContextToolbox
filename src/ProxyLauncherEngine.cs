@@ -57,6 +57,7 @@ namespace ContextToolbox
         [DataMember(Name = "v2rayn_dir")] public string V2rayNDir { get; set; }
         [DataMember(Name = "subprobe_dir")] public string SubProbeDir { get; set; }
         [DataMember(Name = "subprobe_port")] public int SubProbePort { get; set; }
+        [DataMember(Name = "subprobe_direct_url", EmitDefaultValue = false)] public string SubProbeDirectUrl { get; set; }
         [DataMember(Name = "manifest_urls")] public List<string> ManifestUrls { get; set; }
         [DataMember(Name = "github_mirrors")] public List<string> GithubMirrors { get; set; }
         [DataMember(Name = "webdav_url")] public string WebDavUrl { get; set; }

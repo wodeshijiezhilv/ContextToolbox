@@ -120,8 +120,7 @@ internal class SetupWizardForm : Form
 
     public SetupWizardForm()
     {
-        AutoScaleMode = AutoScaleMode.Dpi;
-        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.None;
         Font = new Font("Microsoft YaHei UI", 9F);
         BackColor = Color.FromArgb(246, 248, 250);
         ForeColor = Color.FromArgb(33, 37, 41);
@@ -131,6 +130,21 @@ internal class SetupWizardForm : Form
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        Load += (s, e) =>
+        {
+            using (var g = CreateGraphics())
+            {
+                float sc = g.DpiX / 96.0F;
+                if (sc > 1.01F && sc <= 4.0F) Scale(new SizeF(sc, sc));
+            }
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            if (Width > wa.Width - 16 || Height > wa.Height - 16)
+            {
+                AutoScroll = true;
+                Size = new Size(Math.Min(Width, wa.Width - 16), Math.Min(Height, wa.Height - 16));
+            }
+            Location = new Point(wa.Left + Math.Max(0, (wa.Width - Width) / 2), wa.Top + Math.Max(0, (wa.Height - Height) / 2));
+        };
 
         var lblTitle = new Label
         {

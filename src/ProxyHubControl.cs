@@ -806,8 +806,8 @@ namespace ContextToolbox
         {
             using (var dlg = new Form
             {
-                Text = "配置 GitHub 加速镜像与远程 manifest.json 直链",
-                ClientSize = new Size(560, 340),
+                Text = "配置 SubProbe 下载直链、远程清单与 GitHub 镜像",
+                ClientSize = new Size(580, 420),
                 StartPosition = FormStartPosition.CenterParent,
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 MaximizeBox = false,
@@ -815,13 +815,20 @@ namespace ContextToolbox
             })
             {
                 UiTheme.ApplyFormBase(dlg);
-                var l1 = new Label { Location = new Point(14, 12), Size = new Size(532, 20), Text = "远程 manifest.json 备用直链（每行 1 个，支持 GitHub Raw / CF Worker / R2）：", ForeColor = UiTheme.TextSub };
-                var t1 = new TextBox { Location = new Point(14, 34), Size = new Size(532, 108), Multiline = true, ScrollBars = ScrollBars.Vertical, Text = string.Join(Environment.NewLine, (_hubCfg.ManifestUrls ?? new List<string>()).ToArray()) };
-                var l2 = new Label { Location = new Point(14, 152), Size = new Size(532, 20), Text = "GitHub 下载加速前缀（每行 1 个，按顺序容错，空行=直连原链）：", ForeColor = UiTheme.TextSub };
-                var t2 = new TextBox { Location = new Point(14, 174), Size = new Size(532, 108), Multiline = true, ScrollBars = ScrollBars.Vertical, Text = string.Join(Environment.NewLine, (_hubCfg.GithubMirrors ?? new List<string>()).ToArray()) };
-                var btnOk = UiTheme.CreateButton("💾 保存并刷新", 422, 294, 124, 32, UiTheme.Primary, Color.White, true);
+                var l0 = new Label { Location = new Point(14, 12), Size = new Size(552, 20), Text = "SubProbe 压缩包直链（每行 1 个，支持 GitHub Release / CF R2 / Alist 直链）：", ForeColor = UiTheme.Primary, Font = UiTheme.FontBold(8.6F) };
+                var t0 = new TextBox { Location = new Point(14, 34), Size = new Size(552, 72), Multiline = true, ScrollBars = ScrollBars.Vertical, Text = _hubCfg.SubProbeDirectUrl ?? "" };
+                UiTheme.SetPlaceholder(t0, "例如：https://github.com/你的用户名/仓库/releases/download/v0.2.1/SubProbe-v0.2.1-win64.zip");
+
+                var l1 = new Label { Location = new Point(14, 114), Size = new Size(552, 20), Text = "远程 manifest.json 备用清单直链（可选，每行 1 个）：", ForeColor = UiTheme.TextSub };
+                var t1 = new TextBox { Location = new Point(14, 136), Size = new Size(552, 92), Multiline = true, ScrollBars = ScrollBars.Vertical, Text = string.Join(Environment.NewLine, (_hubCfg.ManifestUrls ?? new List<string>()).ToArray()) };
+
+                var l2 = new Label { Location = new Point(14, 236), Size = new Size(552, 20), Text = "GitHub 下载加速前缀（每行 1 个，按顺序容错，空行=直连原链）：", ForeColor = UiTheme.TextSub };
+                var t2 = new TextBox { Location = new Point(14, 258), Size = new Size(552, 100), Multiline = true, ScrollBars = ScrollBars.Vertical, Text = string.Join(Environment.NewLine, (_hubCfg.GithubMirrors ?? new List<string>()).ToArray()) };
+
+                var btnOk = UiTheme.CreateButton("💾 保存并刷新", 442, 372, 124, 32, UiTheme.Primary, Color.White, true);
                 btnOk.Click += (s2, e2) =>
                 {
+                    _hubCfg.SubProbeDirectUrl = (t0.Text ?? "").Trim();
                     var mfs = new List<string>();
                     foreach (string line in t1.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                     {
@@ -838,7 +845,7 @@ namespace ContextToolbox
                     dlg.DialogResult = DialogResult.OK;
                     dlg.Close();
                 };
-                dlg.Controls.AddRange(new Control[] { l1, t1, l2, t2, btnOk });
+                dlg.Controls.AddRange(new Control[] { l0, t0, l1, t1, l2, t2, btnOk });
                 if (dlg.ShowDialog(FindForm()) == DialogResult.OK) RefreshAllState(true);
             }
         }
