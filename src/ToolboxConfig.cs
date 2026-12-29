@@ -109,7 +109,6 @@ namespace ContextToolbox
                 if (File.Exists(p)) return p;
             }
             if (IsPortableMode) return Path.Combine(PortableRoot, "config", "secrets.local.json");
-            if (Directory.Exists(@"D:\")) return @"D:\altare-video-share\config.json";
             return Path.Combine(AppDataDir, "secrets.local.json");
         }
 

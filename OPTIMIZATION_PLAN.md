@@ -132,7 +132,7 @@
 ### 2. 新增 GitHub Release 自动联网检查更新 & 一键热覆盖升级
 - **目标体验**：工具箱开源发布至 GitHub 后，所有已安装机器可自动检测新版本、查看更新日志、下载校验并自动无损覆盖升级（全程保留全部配置、云端密钥、OAuth 账号、台账与已下载组件）。
 - **设计清单**：
-  - [x] **统一版本号与发版产物**：在 [`AutoUpdateEngine.cs`](src/AutoUpdateEngine.cs) 定义语义化版本号常量（`AppVersionInfo.Version = "1.0.0"`，同步写入 `[assembly: AssemblyVersion]` / `[assembly: AssemblyFileVersion]`）；[`Build-Setup.ps1`](Build-Setup.ps1) 打包时同时产出 `ContextToolbox-vX.Y.Z-win64-bin.zip`（纯二进制更新包）、`ContextToolbox_amd64-Setup.exe` / `dist\右键工具箱.exe` 与 `SHA256SUMS.txt`。
+  - [x] **统一版本号与发版产物**：在 [`AutoUpdateEngine.cs`](src/AutoUpdateEngine.cs) 定义语义化版本号常量（当前 `AppVersionInfo.Version = "1.1.0"`，同步写入 `[assembly: AssemblyVersion]` / `[assembly: AssemblyFileVersion]`）；[`Build-Setup.ps1`](Build-Setup.ps1) 打包时同时产出 `ContextToolbox-vX.Y.Z-win64-bin.zip`（纯二进制更新包）、`ContextToolbox_amd64-Setup.exe` / `dist\右键工具箱.exe` 与 `SHA256SUMS.txt`。
   - [x] **联网检查更新引擎（[`AutoUpdateEngine.cs`](src/AutoUpdateEngine.cs)）**：
     - 请求 GitHub Releases API（`https://api.github.com/repos/wodeshijiezhilv/ContextToolbox/releases/latest`）比对版本号，解析 `tag_name`、更新说明（`body`）与资产下载直链；
     - 网络容错：复用 `gh-proxy.com` / `hk.gh-proxy.com` 多镜像加速兜底并自动感知 `ProxyHub` 本地活跃代理端口，保证国内无代理环境也能顺畅检查与下载；
@@ -148,8 +148,9 @@
 
 ### 1. 近期改动收尾（短平快）
 - [x] **修复顶栏窄宽重叠**：[`MainCenterForm.cs`](src/MainCenterForm.cs) 新增 `LayoutTopBar()` 动态右对齐 `_btnAccountSync` / `_btnCheckUpdate` / `_btnStartDaemon` / `_btnSettings` 并自适应缩短 `_lblBucketBadge`，980px 窄宽零重叠。
-- [x] **同步 [`README.md`](README.md)**：补充 2026-12-29 新增的顶栏「🔑 账号与同步」、设置页第 6 签「账号与云同步」、OneDrive / Google Drive / 百度网盘 / Dropbox OAuth 绑定与 DPAPI 加密、多版本备份列表与回滚快照、`📥 导入 config.enc`，以及无损覆盖升级 / GitHub 自动更新。
-- [x] **重新打包发版产物**：已重跑 [`Build-Setup.ps1`](Build-Setup.ps1)（`OK 47`）并产出 `v1.0.0` 全套二进制、`dist\ContextToolbox_amd64-Setup.exe`、`dist\右键工具箱.exe`、`ContextToolbox-v1.0.0-win64-bin.zip` 与 `dist\SHA256SUMS.txt`。
+- [x] **同步 [`README.md`](README.md)**：已同步顶栏「🔑 账号与同步」、设置页「账号与云同步」、多网盘 OAuth 绑定与 DPAPI 加密、多版本备份列表、`📥 导入 config.enc`、无损升级 / GitHub 自动更新，以及 `v1.1.0` 新增的大文件零压缩分包直传（IDM/内置多线程自动合并）与 `Ctrl+Y` / 外部变更屏障 / 冲突转存。
+- [x] **开源隐私脱敏与默认密钥路径收敛**：已移除公开设计文档中的昵称、企业 WiFi 名称与主机名；[`ToolboxConfig.cs`](src/ToolboxConfig.cs) 非便携模式下新建密钥路径已收敛至 `%LOCALAPPDATA%\ContextToolbox\secrets.local.json`（保留旧版 `D:\altare-video-share\config.json` 只读兼容）。
+- [x] **重新打包发版产物**：已产出 `v1.1.0` 全套二进制、`dist\ContextToolbox_amd64-Setup.exe`、`dist\右键工具箱.exe`、`ContextToolbox-v1.1.0-win64-bin.zip` 与 `dist\SHA256SUMS.txt`。
 
 ### 2. 撤销树设计文档剩余未落地项
 对照 [`右键工具箱-撤销树设计清单.md`](右键工具箱-撤销树设计清单.md) 与 [`右键工具箱-撤销树-SQL与状态机.md`](右键工具箱-撤销树-SQL与状态机.md)：

@@ -1,4 +1,4 @@
-// CloudSyncControl.cs
+﻿// CloudSyncControl.cs
 // 右键菜单工具箱统一账号登录（OneDrive / Google Drive / 百度网盘 / Dropbox / WebDAV / S3）与加密云同步面板
 // 以工具箱自身配置、多云商密钥、SQLite台账与外置菜单为主体，支持顺带同步 V2rayN / SubProbe
 using System;

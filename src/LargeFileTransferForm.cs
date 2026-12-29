@@ -1,4 +1,4 @@
-// LargeFileTransferForm.cs
+﻿// LargeFileTransferForm.cs
 // 右键菜单工具箱 —「📦 大文件分包与设备直传」窗口（纯二进制极速切片 / 云端分包直传 / IDM & 内置多线程 Range 下载自动合并）
 using System;
 using System.Collections.Generic;

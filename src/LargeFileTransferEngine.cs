@@ -1,4 +1,4 @@
-// LargeFileTransferEngine.cs
+﻿// LargeFileTransferEngine.cs
 // 右键菜单工具箱 — 超大文件零压缩流式切片 / .tbmanifest.json 清单 / IDM 批量入队 / 内置多线程 HTTP Range 下载 / 自动校验合并引擎
 using System;
 using System.Collections.Generic;

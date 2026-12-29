@@ -1,4 +1,4 @@
-// MainCenterForm.cs
+﻿// MainCenterForm.cs
 // 右键菜单工具箱（ContextToolbox）四页签一站式控制中心：
 //   Tab 1 [📥 双泳道传输队列]  ：左侧本地 FastCopy 磁盘泳道 + 右侧 Altare 云端泳道，互不阻塞、统一监控与操控
 //   Tab 2 [☁ Altare 云端管理] ：10GB 空间配额、原文件名还原、FFmpeg 压缩选项、复制/续签链接、试播、批量删除、清理残片

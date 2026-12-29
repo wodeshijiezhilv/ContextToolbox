@@ -1,4 +1,4 @@
-// Program.cs
+﻿// Program.cs
 // 右键菜单工具箱（ContextToolbox）统一路由入口
 // 支持命令：
 //   --daemon               : 启动单实例统一系统托盘守护（双泳道队列 + Alt+C/X/V 热键）
