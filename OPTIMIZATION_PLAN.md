@@ -188,37 +188,38 @@
 
 ---
 
-## 九、2026-12-29 实用主义验收发现与收口清单（Batch 1 复验门槛已完成）
+## 九、2026-12-29 实用主义验收发现与收口清单（已全部完成并随 v1.1.1 / v1.1.2 发布）
 
-> 验收口径：v1.1.1 针对设置体验、入口收敛与工程卫生完成第一批整改（复验门槛 4 项 + CS0649 清零 + 三页提示清晰化均已落地，待实机复验）。
-> 当前源码编译基线：`csc.exe /optimize+ /platform:x64 /warn:4` 编译 **exit=0，0 错误、0 警告、0 缺失 BOM**。
+> 验收口径：v1.1.1 / v1.1.2 已完成设置体验、入口收敛、工程卫生与发版门禁整改，并经实机多轮验收与 GitHub Actions Windows CI（`csc.exe` + `dotnet build`）验证通过。
+> 当前源码编译基线：`csc.exe /warn:4 /warnaserror+` 与 `dotnet build -c Release /p:TreatWarningsAsErrors=true` 均为 **0 错误、0 警告、0 缺失 BOM**，自测 **6/6 通过**。
 
 ### 1. 设置窗口信息架构（P0 · 用户点名问题）
 - [x] **设置太挤且不可伸缩**：[`SettingsForm.cs`](src/SettingsForm.cs) 已改为 `FormBorderStyle.Sizable` + `MinimumSize(740, 560)` + 默认 `780×620` + 6 个页签全部 `AutoScroll = true`；卡片加宽并补齐左右 `Anchor`，[`BuildCloudTab`](src/SettingsForm.cs) 拆分原本拥挤的 Region / 配额 / 默认保留行，[`BuildAccountSyncTab`](src/SettingsForm.cs) 使用可随内容伸缩的 `AutoSize + GrowAndShrink` 与 `AutoScroll` 消除裁切。
-- [x] **缺少功能搜索**：[`SettingsForm.cs`](src/SettingsForm.cs) 顶部新增 **「🔍 搜索设置」** 即时检索框与下拉列表（覆盖 21 项常用设置关键字，支持上下键与回车直达目标页签、自动滚动至视口并闪烁高亮目标控件）；[`MainCenterForm.cs`](src/MainCenterForm.cs) 顶栏提供 **「🔍 搜索设置」** 快捷入口直接打开并聚焦搜索框。
+- [x] **缺少功能搜索**：[`SettingsForm.cs`](src/SettingsForm.cs) 顶部新增 **「🔍 搜索设置」** 即时检索框与下拉列表（覆盖 **43 项**常用设置与细粒度热键/S3/FFmpeg/WebDAV/OAuth 字段，支持上下键与回车直达目标页签、自动滚动至视口并闪烁高亮目标控件）；[`MainCenterForm.cs`](src/MainCenterForm.cs) 顶栏正中放置紧凑搜索框（~6 字宽度），回车携带关键词直达设置（唯一匹配直接跳转高亮）。
 - [x] **页签语义重叠**：页签明确区分为 **「☁ 云分享 (S3)」**（用于右键文件上传与外链分享）与 **「🔑 配置同步与账号」**（用于跨机加密配置备份、多 WebDAV / OAuth 账号绑定与 `config.enc` 离线密钥包），并在 S3 页提供跳转提示。
 
 ### 2. 功能入口碎片化（P1）
-- [x] **设备直传入口收敛与命名统一**：移除控制中心顶栏重复的「📦 设备直传」，收敛为 **功能总览页「📦 设备直传与收件箱」主入口** + **工具页「📦 设备直传（发送 / 切片）」/「📥 云端收件箱」上下文入口**（以及右键菜单/托盘入口）。
-- [x] **账号与同步入口收敛**：移除顶栏重复的「🔑 账号与同步」，保留「⚙ 统一设置 → 🔑 配置同步与账号」与「🔍 搜索设置」直达。
-- [x] **config.enc 导入/导出移出底栏**：底栏仅保留上下文感知的测试按钮 + 取消 + 保存，导入/导出 `config.enc` 收口进「🔑 配置同步与账号」底部独立卡片。
+- [x] **顶栏布局收敛与常用入口保留**：按用户验收意见，移除顶栏冗余徽标（「● 单托盘守护运行中」「Altare U3 · 桶名」），居中放置紧凑搜索框，右侧保留高频按钮 **`📦 设备直传`** | **`🔑 账号同步`** | **`🔄 检查更新`** | [`▶ 启动守护`（仅未运行时显示）] | **`⚙ 统一设置`**；总览页与工具页入口命名统一，并修复总览 4 卡片底部按钮裁切（`CreateOverviewCard` 补 `Size(480, 238)`）。
+- [x] **config.enc 导入/导出移出底栏**：底栏不再常驻 `导入/导出 config.enc`，统一收口进「🔑 配置同步与账号」底部独立卡片。
 
 ### 3. 交互与逻辑风险（P1）
 - [x] **保存解耦容错**：[`SettingsForm.cs`](src/SettingsForm.cs) `OnSaveClick` 已拆分为核心设置保存、云同步输入保存、右键注册表刷新、托盘守护热重载 4 个独立异常隔离步骤，联动项出错仅提示警告，不再连坐丢失核心模块/S3 设置。
-- [x] **测试按钮语义按页签联动**：[`SettingsForm.cs`](src/SettingsForm.cs) `_btnTest` 改为仅在「☁ 云分享 (S3)」显示 **「🔗 测试 S3 连接」**、在「🔑 配置同步与账号」显示 **「🔗 测试当前渠道」**，在模块/外置右键/快捷键/网络页签自动隐藏，杜绝误导。
+- [x] **测试按钮语义按页签联动且去重**：[`SettingsForm.cs`](src/SettingsForm.cs) 底栏测试按钮最终收敛为仅在「☁ 云分享 (S3)」显示 **「🔗 测试 S3 连接」**；「🔑 配置同步与账号」页仅保留渠道右侧内联 **「🔗 测试」**（已在 `v1.1.2` 移除底栏重复的「🔗 测试当前渠道」）。
 - [x] **右键菜单膨胀**：[`UiControls.cs`](src/UiControls.cs) 已升级为二级分层级联菜单——高频单点操作（极速复制/移动、一键解锁、复制路径、撤销、打开控制中心）留在第一层，其余按功能归入「📦 发送与云端分享 ▶」「🔓 更多解锁操作 ▶」「🛠 更多快捷工具 ▶」「🗂 目录整理与打包工具 ▶」「📥 传输队列与收件箱 ▶」子菜单（文件菜单 14→8 项、文件夹 13→7 项、空白处 11→5 项），同时去掉硬编码 `Altare` 字样。
 - [x] **设备直传三页说明补齐**：[`LargeFileTransferForm.cs`](src/LargeFileTransferForm.cs) 三页签已补充通道差异说明、默认收件箱落盘路径（`_devCfg.InboxDir`）以及第 3 页「纯本地离线切片、不自动上传」明确提示。
 
-### 4. 工程卫生与文档一致性（P0/P2）
-- [x] **P0 · 修复 6 个文件丢失 UTF-8 BOM + 新增 `.editorconfig` 防复发**：已通过 `fix-bom.ps1` 全量规范化为 UTF-8 with BOM + CRLF，并新增 [`.editorconfig`](.editorconfig) 约束编辑器保存 `.cs`/`.ps1` 强制 `utf-8-bom + crlf`，全仓缺失 BOM 数为 **0**。
+### 4. 工程卫生、安全与发版门禁（P0/P2）
+- [x] **P0 · 修复 6 个文件丢失 UTF-8 BOM + 新增 `.editorconfig` 防复发**：已通过 `fix-bom.ps1` 全量规范化为 UTF-8 with BOM + CRLF，并新增 [`.editorconfig`](.editorconfig) 约束编辑器保存 `.cs`/`.ps1` 强制 `utf-8-bom + crlf`；`fix-bom.ps1` 排除 `bin/obj/dist/backups`，全仓缺失 BOM 数为 **0**。
+- [x] **P0 · 修复 DPAPI fail-open 漏洞**：[`CloudAccountEngine.cs`](src/CloudAccountEngine.cs) `DpapiHelper.Protect` 加密失败时记录 `DiagnosticLog.Error` 并直接抛出 `CryptographicException` 中止保存，杜绝明文落盘。
+- [x] **P0 · 打包前自测门禁 + GitHub Actions 双构建 CI**：[`Build-Setup.ps1`](Build-Setup.ps1) 主程序编译启用 `/warn:4 /warnaserror+` 并在打包前强制运行 [`tests/Run-SelfTests.ps1`](tests/Run-SelfTests.ps1)；统一 `csc.exe`、自测脚本与 [`ContextToolbox.csproj`](ContextToolbox.csproj) 的 8 项程序集引用；新增 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `windows-latest` 上校验双构建；[`.gitignore`](.gitignore) 补充 `bin/`、`obj/`、`bak_*/`，不再往根目录写重复 `ContextToolbox_amd64-Setup.exe`。
 - [x] **P2 · 清零 7 个 `CS0649` 编译警告**：[`LocalHotkeyBridge.cs`](src/LocalHotkeyBridge.cs) 补齐 `FastCopyProgressSnap` 默认初始值，[`ToolboxConfig.cs`](src/ToolboxConfig.cs) 初始化 `UploadResultItem.Error`，[`LargeFileTransferEngine.cs`](src/LargeFileTransferEngine.cs) 移除未使用的 `CloudInboxItem.RemoteManifestPath`，`/warn:4 /warnaserror+` 零警告通过。
-- [x] **P2 · 关键路径静默失败收敛**：在 [`ToolboxConfig.cs`](src/ToolboxConfig.cs) 新增线程安全诊断日志 `DiagnosticLog`（写入 `logs\diag_yyyyMMdd.log`），并为 `DpapiHelper.Protect/Unprotect`、`CloudAccountStore.Load`（同时接入 `.bak` 回退）、`OAuth.UserInfo`、`AutoUpdateEngine` 升级前备份、`DeviceTransferConfig` 写盘、`CloudDeviceInbox` 接收后云端清理、以及 `TransferDaemon` 的 `InboxAutoMergeLoop` / `CloudInboxSyncLoop` 异常路径全部补齐日志记录。
-- [x] **P2 · 文档与验收矩阵同步**：已更新 [设备直传清单 §14.5 / §14.6](右键工具箱-设备直传设计清单.md)，补齐技术核验落地结论与实机/自动化验收矩阵（中文名、同名防覆盖、小文件免切片、尾包并包、SHA-256 篡改拦截、多 WebDAV 渠道）。
-- [x] **P2 · IDE 导航 `.csproj` + 轻量 `csc.exe` 自测套件**：已新增 [`ContextToolbox.csproj`](ContextToolbox.csproj) 与 [`tests/Run-SelfTests.ps1`](tests/Run-SelfTests.ps1)（含 [`tests/SelfTestRunner.cs`](tests/SelfTestRunner.cs)），一键执行 BOM/CRLF 校验 + 全源码 `/warn:4 /warnaserror+` 编译 + 5 大核心模块单测。
+- [x] **P2 · 关键路径静默失败收敛**：在 [`ToolboxConfig.cs`](src/ToolboxConfig.cs) 新增线程安全诊断日志 `DiagnosticLog`（写入 `logs\diag_yyyyMMdd.log`），并为 `DpapiHelper.Protect/Unprotect`、`CloudAccountStore.Load`（同时接入 `.bak` 回退）、`OAuth.UserInfo`、`AutoUpdateEngine` 升级前备份、`DeviceTransferConfig` 写盘、`CloudDeviceInbox` 接收后云端清理、IDM 刷新直链、4 通道清单解析/删除，以及 `TransferDaemon` 的 `InboxAutoMergeLoop` / `CloudInboxSyncLoop` 异常路径全部补齐日志记录。
+- [x] **P2 · 文档与验收矩阵同步**：已更新 [设备直传清单 §14.5 / §14.6](右键工具箱-设备直传设计清单.md) 并新增 [`CHANGELOG.md`](CHANGELOG.md) 汇总全版本更新记录。
+- [x] **P2 · IDE 导航 `.csproj` + 轻量 `csc.exe` 自测套件**：已新增 [`ContextToolbox.csproj`](ContextToolbox.csproj) 与 [`tests/Run-SelfTests.ps1`](tests/Run-SelfTests.ps1)（含 [`tests/SelfTestRunner.cs`](tests/SelfTestRunner.cs)），一键执行 BOM/CRLF 校验 + 全源码 `/warn:4 /warnaserror+` 编译 + **6 项**核心模块单测。
 - [ ] **P2 · 远期代码结构拆分**：后续版本按需拆分 2000+ 行单文件（`UndoTreeStore.cs`、`LargeFileTransferEngine.cs`、`TransferDaemon.cs`、`MainCenterForm.cs`）及合并 `Build-Setup.ps1` / `Install-Toolbox.ps1` 公共编译逻辑。
 
-### 5. 验收结论与复验门槛
-- **复验门槛 & Batch 2 工程卫生状态**：① 6 个 BOM 清零 + `.editorconfig` 防复发 ✔；② 设置窗可缩放/可滚动 ✔；③ 设置项搜索直达与高亮 ✔；④ 顶栏与底栏入口收敛 ✔；⑤ 关键路径诊断日志 + `.csproj` + `Run-SelfTests.ps1` 零警告自测全绿 ✔ → **已于 2026-12-29 发布 `v1.1.1` 并通过 CI**。
+### 5. 验收结论与发版记录
+- **复验 & 发版状态**：`v1.1.1`（`825ef27` / `033716a`，CI `52511140249` `success`）已完成验收；随后 `v1.1.2`（`368acb1`，CI `52557364614` `success`）修复第十节全部实机复测问题并正式发布，旧版 `v1.1.0` / `v1.1.1` 已清理删除。详见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ---
 
@@ -259,3 +260,44 @@
 - [ ] **方案 B（离线 6 位异步取件码 · 复用自有 S3 / Worker）**
   - 发送端上传分包至自有 S3 桶并写入带过期时间的 `_pickup/<6位码>.json` 清单索引（可叠加口令加密）；
   - 接收端免登录任意账号，在收件箱输入 6 位取件码即可异步多线程/IDM 拉取并校验 SHA-256 合并，适合发送方离线后对方隔天领取。
+
+---
+
+## 十二、2026-12-30 复查结论与 v1.2.0 范围收窄记录
+
+> 复查对象：`v1.1.2` 代码实况与文档声明一致性。结论：**第九节 Batch 1 / Batch 2 与第十节实机问题已全部达标并随 v1.1.1 / v1.1.2 发布**，本地代码已提交入库，远端仅保留 `v1.1.2` tag；本节补记复查结论，文档文件（`README.md`、`CHANGELOG.md`、本文件、设备直传清单）同步修改待提交推送。
+
+### 1. 复查通过项（v1.1.2）
+
+- [x] **源码提交与版本收敛**：`825ef27`（v1.1.1 feat）→ `033716a`（发版门禁 chore）→ `368acb1`（v1.1.2 fix）三提交均已落库；程序集版本与 `AppVersionInfo.Version` 均为 `1.1.2`；远端 tag 仅保留 `v1.1.2`，旧版 `v1.1.0` / `v1.1.1` 已清理；仓库根目录不再保留重复 `ContextToolbox_amd64-Setup.exe`。
+- [x] **发布门禁与双构建**：`tests/Run-SelfTests.ps1` 完整实跑通过（编码卫生 → `/warn:4 /warnaserror+` 编译 → 单测 **6/6**）；`dotnet build ContextToolbox.csproj -c Release` 0 警告 0 错误，与 `csc.exe` 路径一致；`Build-Setup.ps1` 已在打包前强制跑自测，`.github/workflows/ci.yml` 双构建校验在册。
+- [x] **DPAPI fail-closed**：`DpapiHelper.Protect` 加密失败记录 `DiagnosticLog.Error` 后抛 `CryptographicException` 中止保存，明文回退已删除。
+- [x] **OneDrive 302 跨源重定向**、**F10 单实例防多开 + 懒加载**、**按渠道独立 Auth 中转 `ProviderBrokers`**、**搜索 43 项索引**、**断网冷却重试（30s→90s→5 分钟重置）**、**收件箱防重绘 + `RemoveRecord`**、**通用代理程序清单**：均已在代码中实测定位真实，与 `CHANGELOG.md` §v1.1.2 记录一致。
+
+### 2. 仍可优化（非阻断，排期在 v1.2.0 之后）
+
+- [ ] **静默失败面继续收敛**：全仓空 `catch {}` 仍约 277 处，集中在守护/直传主路径；关键用户可见结果已补日志，剩余项建议只按白名单补齐（云端清理、IDM 推送失败等），不追求全仓归零。
+- [ ] **远期拆分**：`UndoTreeStore.cs`、`LargeFileTransferEngine.cs`、`TransferDaemon.cs`、`MainCenterForm.cs` 等 2000+ 行单文件切分，及 `Build-Setup.ps1` / `Install-Toolbox.ps1` 公共逻辑合并。
+
+---
+
+## 十三、v1.2.0 规划：收窄为「非同一账号登录分享文件测试」+ 上传/下载暂停与快速取消评估
+
+> **范围收窄（2026-12-30 确认）**：`v1.2.0` 唯一改动主题是**非同一账号登录的文件分享测试**，第十一节原「方案 A（croc 实时直传）/ 方案 B（S3 6 位取件码）」降为该测试的备选实现路径，先验证可行性与体验，再决定是否扶正为正式功能；期间不新增其它功能面。上传/下载的**暂停**与**快速取消**作为本轮测试的验收评估项一并核查（现状见下），结论决定是否纳入本版或顺延。
+
+### 1. 唯一主题：非同一账号登录分享文件测试
+
+- [ ] **场景定义**：发送方上传文件后，接收方在**未登录发送方同一云账号**的前提下接收（对比 `v1.1.x` 同账号静默互见）。候选路径沿用第十一节：方案 A（croc 口令实时 P2P）、方案 B（自有 S3 `_pickup/<取件码>.json` 异步领取），先各做一次小规模实测再选型。
+- [ ] **测试维度**：免登录接收体验、链接/口令有效期与失效提示、中文文件名与大文件（>100 MB）、接收方无需装 IDM 时的内置下载、失败重试与错误文案、分享方离线后领取（方案 B）。
+
+### 2. 上传 / 下载暂停与快速取消：现状盘点（2026-12-30 代码实查）
+
+- **快速取消（基本绿）**：设备直传窗口与各引擎均已贯通 `CancellationToken`——[`LargeFileTransferForm.cs`](src/LargeFileTransferForm.cs) 每项操作一份 `_cts`、关闭窗口即 `CancelRunning()`，多线程下载器在分段与单流读循环中检查令牌（[`LargeFileTransferEngine.cs`](src/LargeFileTransferEngine.cs) `MultiThreadHttpDownloader`），S3 上传亦收令牌。短板：阻塞中的 `HttpWebRequest` 读写要等当前读/写返回（缓冲 64 KB、超时最长 60s）才响应取消，体感「点了取消还要等一下」。
+- **暂停（覆盖不均）**：云端队列上传已有完整暂停闸门——[`UploadForm.cs`](src/UploadForm.cs) 的 `_pauseGate` 与守护进程 `_cloudPauseGate`，[`S3Client.cs`](src/S3Client.cs) `UploadFile` 接受 `pauseGate`；但设备直传上传调用处传 `null` 闸门，内置多线程下载器**无暂停参数**，只能取消、不能暂停续传。另注意：暂停若无落盘状态等于白暂停——S3 分片需保存 `UploadId` 与已完成分片清单、下载需保留 `.tbpart` 与已下载字节偏移，才谈得上「暂停后继续」。
+
+### 3. 本轮评估清单（先评估，后决定纳入与否）
+
+- [x] **快速取消优先于暂停（已落地）**：[`LargeFileTransferEngine.cs`](src/LargeFileTransferEngine.cs) 新增 `TransferControls.Track()`——令牌取消即 `HttpWebRequest.Abort()`，阻塞的 `GetResponse/Read/Write` 立即中断；重试退避改 `SleepCancellable` 分片检查。验收：自测覆盖已取消令牌的 `Track` 注册与 `WaitPause` 2s 内唤醒。
+- [x] **暂停范围收窄（已落地）**：`pauseGate` 贯通 `MultiThreadHttpDownloader`（探测/单流/分段）、`CloudChunkTransferEngine.UploadPartStreamingEx`（本地/S3/WebDAV/OneDrive/GDrive）、`DownloadAndMergeItem`；设备直传窗口发送/接收页新增「⏸暂停/▶继续」按钮（单闸门、开始复位、结束/取消复位）。分卷已下载字节保留在 `_parts_*`、`.tbpart` 可被下次接收跳过/续传，S3 沿用其分片闸门。
+- [x] **统一验收用例（已落地）**：[`tests/SelfTestRunner.cs`](tests/SelfTestRunner.cs) 第 7 项覆盖分享文本往返、暂停阻塞与取消唤醒；`Run-SelfTests.ps1` **7/7 通过**（含 BOM/CRLF 与 `/warnaserror+`）。
+- [x] **非同账号分享最小链路（已落地）**：未引入 croc 二进制与 S3 6 位取件码索引；改为复用现有预签名直链 + `CTB-SHARE1:` 分享文本（清单 JSON Base64），发送页「复制分享文本发给朋友」、接收页剪贴板导入自动识别。S3 天然免登录；GDrive/OneDrive/WebDAV 直链仍可能需发送方授权，导入确认框已明确提示并建议改 S3。后续实测若需取件码/口令体验再评估方案 A/B。

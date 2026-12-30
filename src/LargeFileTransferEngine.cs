@@ -15,6 +15,110 @@ using Microsoft.Win32;
 
 namespace ContextToolbox
 {
+    // 传输控制面：快速取消（主动 Abort 阻塞中的 HttpWebRequest）+ 暂停闸门 + 可取消等待。
+    // CancellationToken 只能在循环检查点生效，阻塞的同步 GetResponse/Read/Write 必须靠 Abort() 立即打断。
+    internal static class TransferControls
+    {
+        static readonly object Sync = new object();
+        static readonly HashSet<HttpWebRequest> ActiveRequests = new HashSet<HttpWebRequest>();
+
+        sealed class TrackRegistration : IDisposable
+        {
+            readonly HttpWebRequest _req;
+            readonly CancellationTokenRegistration _ctr;
+            bool _disposed;
+
+            public TrackRegistration(HttpWebRequest req, CancellationTokenRegistration ctr)
+            {
+                _req = req;
+                _ctr = ctr;
+            }
+
+            public void Dispose()
+            {
+                if (_disposed) return;
+                _disposed = true;
+                try { _ctr.Dispose(); } catch { }
+                lock (Sync) { ActiveRequests.Remove(_req); }
+            }
+        }
+
+        sealed class NullDisposable : IDisposable { public void Dispose() { } }
+        static readonly IDisposable Noop = new NullDisposable();
+
+        static void AbortRequest(HttpWebRequest req)
+        {
+            try { req.Abort(); } catch { }
+        }
+
+        // 注册后令牌一取消即 Abort 该请求，阻塞读/写立即抛异常；正常完成时 Dispose 注销。
+        public static IDisposable Track(HttpWebRequest req, CancellationToken ct)
+        {
+            if (req == null) return Noop;
+            lock (Sync) { ActiveRequests.Add(req); }
+            if (!ct.CanBeCanceled)
+                return new TrackRegistration(req, default(CancellationTokenRegistration));
+            if (ct.IsCancellationRequested)
+            {
+                AbortRequest(req);
+                return new TrackRegistration(req, default(CancellationTokenRegistration));
+            }
+            var ctr = ct.Register(state => AbortRequest((HttpWebRequest)state), req);
+            return new TrackRegistration(req, ctr);
+        }
+
+        public static void WaitPause(ManualResetEventSlim pauseGate, CancellationToken ct)
+        {
+            if (pauseGate != null) pauseGate.Wait(ct);
+            ct.ThrowIfCancellationRequested();
+        }
+
+        // 退避等待可被取消/暂停打断（等待期间暂停时不计时推进重试）。
+        public static void SleepCancellable(int milliseconds, CancellationToken ct, ManualResetEventSlim pauseGate)
+        {
+            int remaining = Math.Max(0, milliseconds);
+            while (remaining > 0)
+            {
+                WaitPause(pauseGate, ct);
+                int slice = Math.Min(50, remaining);
+                Thread.Sleep(slice);
+                remaining -= slice;
+            }
+            ct.ThrowIfCancellationRequested();
+        }
+    }
+
+    // 非同账号分享文本包：CTB-SHARE1: + Base64(UTF8 清单 JSON)。
+    // 接收方无需同一云账号即可导入；S3 预签名直链天然免登录，GDrive/OneDrive/WebDAV 直链仍可能需要发送方账号授权（导入端会明确提示）。
+    internal static class TransferShareText
+    {
+        public const string Prefix = "CTB-SHARE1:";
+
+        public static string EncodeManifest(TransferManifestDto manifest)
+        {
+            string json = ChunkStreamEngine.SerializeManifest(manifest);
+            return Prefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
+        }
+
+        public static TransferManifestDto Decode(string text)
+        {
+            if (string.IsNullOrEmpty(text)) throw new Exception("分享内容为空");
+            string t = text.Trim().Trim('\uFEFF', ' ', '\r', '\n', '\t');
+            if (t.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string b64 = t.Substring(Prefix.Length).Trim();
+                byte[] raw = Convert.FromBase64String(b64);
+                t = Encoding.UTF8.GetString(raw);
+            }
+            return ChunkStreamEngine.ParseManifestJson(t);
+        }
+
+        public static bool IsShareText(string text)
+        {
+            return !string.IsNullOrEmpty(text) && text.Trim().StartsWith(Prefix, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     [DataContract]
     internal class TransferChunkDto
     {
@@ -842,7 +946,7 @@ namespace ContextToolbox
             CancellationToken ct,
             Action<long, long> onProgress)
         {
-            DownloadFileEx(url, destPath, knownSize, bearerProvider, null, hubCfg, threads, ct, onProgress);
+            DownloadFileEx(url, destPath, knownSize, bearerProvider, null, hubCfg, threads, ct, onProgress, null);
         }
 
         public static void DownloadFileEx(
@@ -856,6 +960,21 @@ namespace ContextToolbox
             CancellationToken ct,
             Action<long, long> onProgress)
         {
+            DownloadFileEx(url, destPath, knownSize, bearerProvider, customAuthHeader, hubCfg, threads, ct, onProgress, null);
+        }
+
+        public static void DownloadFileEx(
+            string url,
+            string destPath,
+            long knownSize,
+            string bearerProvider,
+            string customAuthHeader,
+            ProxyHubConfig hubCfg,
+            int threads,
+            CancellationToken ct,
+            Action<long, long> onProgress,
+            ManualResetEventSlim pauseGate)
+        {
             string dir = Path.GetDirectoryName(destPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             string tmpPath = destPath + ".tbpart";
@@ -866,14 +985,15 @@ namespace ContextToolbox
                 ? CloudAuthClient.ResolveHttpProxy(hubCfg, bearerProvider)
                 : WebRequest.DefaultWebProxy;
 
+            TransferControls.WaitPause(pauseGate, ct);
             long total = knownSize;
             bool supportsRange = false;
-            ProbeUrl(url, bearerProvider, customAuthHeader, hubCfg, proxy, ref total, out supportsRange);
+            ProbeUrl(url, bearerProvider, customAuthHeader, hubCfg, proxy, ct, ref total, out supportsRange);
 
             int workerCount = (!supportsRange || total < 2L * 1024 * 1024) ? 1 : Math.Max(1, Math.Min(16, threads));
             if (workerCount == 1)
             {
-                DownloadSingleStream(url, tmpPath, destPath, total, bearerProvider, customAuthHeader, hubCfg, proxy, ct, onProgress);
+                DownloadSingleStream(url, tmpPath, destPath, total, bearerProvider, customAuthHeader, hubCfg, proxy, ct, onProgress, pauseGate);
                 return;
             }
 
@@ -901,11 +1021,12 @@ namespace ContextToolbox
                             long curPos = start;
                             for (int attempt = 0; attempt < 3 && curPos <= end; attempt++)
                             {
-                                ct.ThrowIfCancellationRequested();
+                                TransferControls.WaitPause(pauseGate, ct);
                                 try
                                 {
-                                    DownloadRangeSegment(url, curPos, end, bearerProvider, customAuthHeader, hubCfg, proxy, ct, (pos, buf, count) =>
+                                    DownloadRangeSegment(url, curPos, end, bearerProvider, customAuthHeader, hubCfg, proxy, ct, pauseGate, (pos, buf, count) =>
                                     {
+                                        TransferControls.WaitPause(pauseGate, ct);
                                         lock (fsLock)
                                         {
                                             fs.Position = pos;
@@ -921,7 +1042,7 @@ namespace ContextToolbox
                                 catch (Exception)
                                 {
                                     if (attempt == 2) throw;
-                                    Thread.Sleep(500 * (attempt + 1));
+                                    TransferControls.SleepCancellable(500 * (attempt + 1), ct, pauseGate);
                                 }
                             }
                         }
@@ -956,42 +1077,48 @@ namespace ContextToolbox
             return CloudAuthClient.EnsureAccessToken(provider, hubCfg);
         }
 
-        static void ProbeUrl(string url, string provider, string customAuthHeader, ProxyHubConfig hubCfg, IWebProxy proxy, ref long total, out bool supportsRange)
+        static void ProbeUrl(string url, string provider, string customAuthHeader, ProxyHubConfig hubCfg, IWebProxy proxy, CancellationToken ct, ref long total, out bool supportsRange)
         {
             supportsRange = false;
-            try
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            using (TransferControls.Track(req, ct))
             {
-                var req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "HEAD";
-                req.Timeout = 15000;
-                req.UserAgent = "ContextToolbox/" + AppVersionInfo.Version;
-                if (proxy != null) req.Proxy = proxy;
-                if (!string.IsNullOrEmpty(customAuthHeader)) req.Headers["Authorization"] = customAuthHeader;
-                else
+                try
                 {
-                    string tok = GetTokenIfNeeded(provider, hubCfg, false);
-                    if (!string.IsNullOrEmpty(tok)) req.Headers["Authorization"] = "Bearer " + tok;
+                    ct.ThrowIfCancellationRequested();
+                    req.Method = "HEAD";
+                    req.Timeout = 15000;
+                    req.UserAgent = "ContextToolbox/" + AppVersionInfo.Version;
+                    if (proxy != null) req.Proxy = proxy;
+                    if (!string.IsNullOrEmpty(customAuthHeader)) req.Headers["Authorization"] = customAuthHeader;
+                    else
+                    {
+                        string tok = GetTokenIfNeeded(provider, hubCfg, false);
+                        if (!string.IsNullOrEmpty(tok)) req.Headers["Authorization"] = "Bearer " + tok;
+                    }
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        if (resp.ContentLength > 0) total = resp.ContentLength;
+                        string ar = resp.Headers["Accept-Ranges"] ?? "";
+                        supportsRange = string.Equals(ar, "bytes", StringComparison.OrdinalIgnoreCase);
+                    }
                 }
-                using (var resp = (HttpWebResponse)req.GetResponse())
+                catch (OperationCanceledException) { throw; }
+                catch
                 {
-                    if (resp.ContentLength > 0) total = resp.ContentLength;
-                    string ar = resp.Headers["Accept-Ranges"] ?? "";
-                    supportsRange = string.Equals(ar, "bytes", StringComparison.OrdinalIgnoreCase);
+                    ct.ThrowIfCancellationRequested();
+                    supportsRange = total >= 2L * 1024 * 1024;
                 }
-            }
-            catch
-            {
-                supportsRange = total >= 2L * 1024 * 1024;
             }
         }
 
-        static void DownloadSingleStream(string url, string tmpPath, string destPath, long total, string provider, string customAuthHeader, ProxyHubConfig hubCfg, IWebProxy proxy, CancellationToken ct, Action<long, long> onProgress)
+        static void DownloadSingleStream(string url, string tmpPath, string destPath, long total, string provider, string customAuthHeader, ProxyHubConfig hubCfg, IWebProxy proxy, CancellationToken ct, Action<long, long> onProgress, ManualResetEventSlim pauseGate)
         {
             IWebProxy curProxy = proxy;
             bool forceRefresh = false;
             for (int attempt = 0; attempt < 4; attempt++)
             {
-                ct.ThrowIfCancellationRequested();
+                TransferControls.WaitPause(pauseGate, ct);
                 var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
                 req.Timeout = 60000;
@@ -1005,57 +1132,62 @@ namespace ContextToolbox
                     if (!string.IsNullOrEmpty(tok)) req.Headers["Authorization"] = "Bearer " + tok;
                 }
 
-                try
+                using (TransferControls.Track(req, ct))
                 {
-                    using (var resp = (HttpWebResponse)req.GetResponse())
-                    using (var rs = resp.GetResponseStream())
-                    using (var fs = File.Create(tmpPath))
+                    try
                     {
-                        long expected = resp.ContentLength > 0 ? resp.ContentLength : total;
-                        byte[] buf = new byte[65536];
-                        int n;
-                        long got = 0;
-                        while (rs != null && (n = rs.Read(buf, 0, buf.Length)) > 0)
+                        using (var resp = (HttpWebResponse)req.GetResponse())
+                        using (var rs = resp.GetResponseStream())
+                        using (var fs = File.Create(tmpPath))
                         {
-                            ct.ThrowIfCancellationRequested();
-                            fs.Write(buf, 0, n);
-                            got += n;
-                            if (onProgress != null) onProgress(got, Math.Max(got, expected));
+                            long expected = resp.ContentLength > 0 ? resp.ContentLength : total;
+                            byte[] buf = new byte[65536];
+                            int n;
+                            long got = 0;
+                            while (rs != null && (n = rs.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                TransferControls.WaitPause(pauseGate, ct);
+                                fs.Write(buf, 0, n);
+                                got += n;
+                                if (onProgress != null) onProgress(got, Math.Max(got, expected));
+                            }
                         }
+                        if (File.Exists(destPath)) File.Delete(destPath);
+                        File.Move(tmpPath, destPath);
+                        return;
                     }
-                    if (File.Exists(destPath)) File.Delete(destPath);
-                    File.Move(tmpPath, destPath);
-                    return;
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (WebException wex)
-                {
-                    var er = wex.Response as HttpWebResponse;
-                    int code = er != null ? (int)er.StatusCode : 0;
-                    if (er != null) er.Dispose();
-                    if (code == 401 && !forceRefresh && !string.IsNullOrEmpty(provider))
+                    catch (OperationCanceledException) { throw; }
+                    catch (WebException wex)
                     {
-                        forceRefresh = true;
-                        continue;
+                        ct.ThrowIfCancellationRequested();
+                        var er = wex.Response as HttpWebResponse;
+                        int code = er != null ? (int)er.StatusCode : 0;
+                        if (er != null) er.Dispose();
+                        if (code == 401 && !forceRefresh && !string.IsNullOrEmpty(provider))
+                        {
+                            forceRefresh = true;
+                            continue;
+                        }
+                        if (code == 403 || code == 404 || attempt >= 3) throw;
+                        DiagnosticLog.Warn("RangeDownloader.Single", "单流下载瞬断，重试第 " + (attempt + 1) + " 次", wex);
+                        TransferControls.SleepCancellable(1000 * (attempt + 1), ct, pauseGate);
+                        if (!string.IsNullOrEmpty(provider))
+                            curProxy = CloudAuthClient.ResolveHttpProxy(hubCfg, provider);
                     }
-                    if (code == 403 || code == 404 || attempt >= 3) throw;
-                    DiagnosticLog.Warn("RangeDownloader.Single", "单流下载瞬断，重试第 " + (attempt + 1) + " 次", wex);
-                    Thread.Sleep(1000 * (attempt + 1));
-                    if (!string.IsNullOrEmpty(provider))
-                        curProxy = CloudAuthClient.ResolveHttpProxy(hubCfg, provider);
-                }
-                catch (IOException ioEx)
-                {
-                    if (attempt >= 3) throw;
-                    DiagnosticLog.Warn("RangeDownloader.Single", "单流读写中断，重试第 " + (attempt + 1) + " 次", ioEx);
-                    Thread.Sleep(1000 * (attempt + 1));
-                    if (!string.IsNullOrEmpty(provider))
-                        curProxy = CloudAuthClient.ResolveHttpProxy(hubCfg, provider);
+                    catch (IOException ioEx)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (attempt >= 3) throw;
+                        DiagnosticLog.Warn("RangeDownloader.Single", "单流读写中断，重试第 " + (attempt + 1) + " 次", ioEx);
+                        TransferControls.SleepCancellable(1000 * (attempt + 1), ct, pauseGate);
+                        if (!string.IsNullOrEmpty(provider))
+                            curProxy = CloudAuthClient.ResolveHttpProxy(hubCfg, provider);
+                    }
                 }
             }
         }
 
-        static void DownloadRangeSegment(string url, long start, long end, string provider, string customAuthHeader, ProxyHubConfig hubCfg, IWebProxy proxy, CancellationToken ct, Action<long, byte[], int> onChunk)
+        static void DownloadRangeSegment(string url, long start, long end, string provider, string customAuthHeader, ProxyHubConfig hubCfg, IWebProxy proxy, CancellationToken ct, ManualResetEventSlim pauseGate, Action<long, byte[], int> onChunk)
         {
             long expectedLen = end - start + 1;
             long written = 0;
@@ -1064,7 +1196,7 @@ namespace ContextToolbox
 
             for (int attempt = 0; attempt < 5 && written < expectedLen; attempt++)
             {
-                ct.ThrowIfCancellationRequested();
+                TransferControls.WaitPause(pauseGate, ct);
                 long segStart = start + written;
                 var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
@@ -1080,50 +1212,55 @@ namespace ContextToolbox
                     if (!string.IsNullOrEmpty(tok)) req.Headers["Authorization"] = "Bearer " + tok;
                 }
 
-                try
+                using (TransferControls.Track(req, ct))
                 {
-                    using (var resp = (HttpWebResponse)req.GetResponse())
-                    using (var rs = resp.GetResponseStream())
+                    try
                     {
-                        if (resp.StatusCode == HttpStatusCode.OK && segStart > 0)
-                            throw new Exception("服务端未响应分段 Range (HTTP 200)");
-                        byte[] buf = new byte[128 * 1024];
-                        int n;
-                        long pos = segStart;
-                        while (rs != null && written < expectedLen && (n = rs.Read(buf, 0, (int)Math.Min(buf.Length, expectedLen - written))) > 0)
+                        using (var resp = (HttpWebResponse)req.GetResponse())
+                        using (var rs = resp.GetResponseStream())
                         {
-                            ct.ThrowIfCancellationRequested();
-                            onChunk(pos, buf, n);
-                            pos += n;
-                            written += n;
+                            if (resp.StatusCode == HttpStatusCode.OK && segStart > 0)
+                                throw new Exception("服务端未响应分段 Range (HTTP 200)");
+                            byte[] buf = new byte[128 * 1024];
+                            int n;
+                            long pos = segStart;
+                            while (rs != null && written < expectedLen && (n = rs.Read(buf, 0, (int)Math.Min(buf.Length, expectedLen - written))) > 0)
+                            {
+                                TransferControls.WaitPause(pauseGate, ct);
+                                onChunk(pos, buf, n);
+                                pos += n;
+                                written += n;
+                            }
                         }
+                        if (written >= expectedLen) return;
                     }
-                    if (written >= expectedLen) return;
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (WebException wex)
-                {
-                    var er = wex.Response as HttpWebResponse;
-                    int code = er != null ? (int)er.StatusCode : 0;
-                    if (er != null) er.Dispose();
-                    if (code == 401 && !forceRefresh && !string.IsNullOrEmpty(provider))
+                    catch (OperationCanceledException) { throw; }
+                    catch (WebException wex)
                     {
-                        forceRefresh = true;
-                        continue;
+                        ct.ThrowIfCancellationRequested();
+                        var er = wex.Response as HttpWebResponse;
+                        int code = er != null ? (int)er.StatusCode : 0;
+                        if (er != null) er.Dispose();
+                        if (code == 401 && !forceRefresh && !string.IsNullOrEmpty(provider))
+                        {
+                            forceRefresh = true;
+                            continue;
+                        }
+                        if (code == 403 || code == 404 || attempt >= 4) throw;
+                        DiagnosticLog.Warn("RangeDownloader.Segment", string.Format("分段 {0}-{1} 瞬断（已下 {2}B），重探代理并断点续传第 {3} 次", start, end, written, attempt + 1), wex);
+                        TransferControls.SleepCancellable(1000 * (attempt + 1), ct, pauseGate);
+                        if (!string.IsNullOrEmpty(provider))
+                            curProxy = CloudAuthClient.ResolveHttpProxy(hubCfg, provider);
                     }
-                    if (code == 403 || code == 404 || attempt >= 4) throw;
-                    DiagnosticLog.Warn("RangeDownloader.Segment", string.Format("分段 {0}-{1} 瞬断（已下 {2}B），重探代理并断点续传第 {3} 次", start, end, written, attempt + 1), wex);
-                    Thread.Sleep(1000 * (attempt + 1));
-                    if (!string.IsNullOrEmpty(provider))
-                        curProxy = CloudAuthClient.ResolveHttpProxy(hubCfg, provider);
-                }
-                catch (IOException ioEx)
-                {
-                    if (attempt >= 4) throw;
-                    DiagnosticLog.Warn("RangeDownloader.Segment", string.Format("分段 {0}-{1} IO中断（已下 {2}B），断点续传第 {3} 次", start, end, written, attempt + 1), ioEx);
-                    Thread.Sleep(1000 * (attempt + 1));
-                    if (!string.IsNullOrEmpty(provider))
-                        curProxy = CloudAuthClient.ResolveHttpProxy(hubCfg, provider);
+                    catch (IOException ioEx)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (attempt >= 4) throw;
+                        DiagnosticLog.Warn("RangeDownloader.Segment", string.Format("分段 {0}-{1} IO中断（已下 {2}B），断点续传第 {3} 次", start, end, written, attempt + 1), ioEx);
+                        TransferControls.SleepCancellable(1000 * (attempt + 1), ct, pauseGate);
+                        if (!string.IsNullOrEmpty(provider))
+                            curProxy = CloudAuthClient.ResolveHttpProxy(hubCfg, provider);
+                    }
                 }
             }
             if (written < expectedLen)
@@ -1179,6 +1316,27 @@ namespace ContextToolbox
             out string outS3Key,
             out string outFolderId)
         {
+            UploadPartStreamingEx(channel, appCfg, hubCfg, devCfg, localPartPath, transferId, days, ct, onProgress, null,
+                out outUrl, out outFileId, out outS3Key, out outFolderId);
+        }
+
+        public static void UploadPartStreamingEx(
+            string channel,
+            AppConfig appCfg,
+            ProxyHubConfig hubCfg,
+            DeviceTransferConfig devCfg,
+            string localPartPath,
+            string transferId,
+            int days,
+            CancellationToken ct,
+            Action<long, long> onProgress,
+            ManualResetEventSlim pauseGate,
+            out string outUrl,
+            out string outFileId,
+            out string outS3Key,
+            out string outFolderId)
+        {
+            TransferControls.WaitPause(pauseGate, ct);
             outUrl = null;
             outFileId = null;
             outS3Key = null;
@@ -1204,7 +1362,7 @@ namespace ContextToolbox
                     int n;
                     while ((n = inFs.Read(buf, 0, buf.Length)) > 0)
                     {
-                        ct.ThrowIfCancellationRequested();
+                        TransferControls.WaitPause(pauseGate, ct);
                         outFs.Write(buf, 0, n);
                         copied += n;
                         if (onProgress != null) onProgress(copied, len);
@@ -1222,7 +1380,7 @@ namespace ContextToolbox
                 if (appCfg == null || !appCfg.HasCloudCredentials())
                     throw new Exception("请先在「⚙ 统一设置 → ☁ S3存储」填写有效的 S3 密钥。");
                 var s3 = new S3Client(appCfg);
-                string key = s3.UploadFile(localPartPath, partName, days > 0 ? days : 7, null, ct,
+                string key = s3.UploadFile(localPartPath, partName, days > 0 ? days : 7, pauseGate, ct,
                     (sent, tot, msg) => { if (onProgress != null) onProgress(sent, tot); }, null);
                 outS3Key = key;
                 outUrl = s3.GeneratePresignedUrl(key, days > 0 ? days : 7);
@@ -1231,20 +1389,20 @@ namespace ContextToolbox
 
             if (ch == "onedrive")
             {
-                UploadPartToOneDrive(hubCfg, localPartPath, transferId, partName, ct, onProgress, out outUrl, out outFileId);
+                UploadPartToOneDrive(hubCfg, localPartPath, transferId, partName, ct, onProgress, pauseGate, out outUrl, out outFileId);
                 outFolderId = "ContextToolbox/DeviceInbox/" + transferId;
                 return;
             }
 
             if (ch == "gdrive")
             {
-                UploadPartToGDrive(hubCfg, localPartPath, transferId, partName, ct, onProgress, out outUrl, out outFileId, out outFolderId);
+                UploadPartToGDrive(hubCfg, localPartPath, transferId, partName, ct, onProgress, pauseGate, out outUrl, out outFileId, out outFolderId);
                 return;
             }
 
             if (CloudDeviceInboxEngine.IsWebDavChannel(ch))
             {
-                UploadPartToWebDav(hubCfg, ch, localPartPath, transferId, partName, ct, onProgress, out outUrl, out outFolderId);
+                UploadPartToWebDav(hubCfg, ch, localPartPath, transferId, partName, ct, onProgress, pauseGate, out outUrl, out outFolderId);
                 return;
             }
 
@@ -1253,8 +1411,9 @@ namespace ContextToolbox
 
         static void UploadPartToWebDav(
             ProxyHubConfig hubCfg, string channelKey, string localPath, string transferId, string partName,
-            CancellationToken ct, Action<long, long> onProgress, out string outUrl, out string outFolderId)
+            CancellationToken ct, Action<long, long> onProgress, ManualResetEventSlim pauseGate, out string outUrl, out string outFolderId)
         {
+            TransferControls.WaitPause(pauseGate, ct);
             string baseDir, user, pass;
             if (!CloudDeviceInboxEngine.TryGetWebDavConfig(hubCfg, channelKey, out baseDir, out user, out pass))
                 throw new Exception("请先在「🔑 账号与同步」中配置该 WebDAV 服务商的地址、账号与应用密码。");
@@ -1281,13 +1440,14 @@ namespace ContextToolbox
 
             byte[] buf = new byte[512 * 1024];
             long sent = 0;
+            using (TransferControls.Track(req, ct))
             using (var fs = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var rs = req.GetRequestStream())
             {
                 int n;
                 while ((n = fs.Read(buf, 0, buf.Length)) > 0)
                 {
-                    ct.ThrowIfCancellationRequested();
+                    TransferControls.WaitPause(pauseGate, ct);
                     rs.Write(buf, 0, n);
                     sent += n;
                     if (onProgress != null) onProgress(sent, total);
@@ -1305,8 +1465,9 @@ namespace ContextToolbox
 
         static void UploadPartToOneDrive(
             ProxyHubConfig hubCfg, string localPath, string transferId, string partName,
-            CancellationToken ct, Action<long, long> onProgress, out string outUrl, out string outFileId)
+            CancellationToken ct, Action<long, long> onProgress, ManualResetEventSlim pauseGate, out string outUrl, out string outFileId)
         {
+            TransferControls.WaitPause(pauseGate, ct);
             outUrl = null;
             outFileId = null;
             string tok = CloudAuthClient.EnsureAccessToken("onedrive", hubCfg);
@@ -1332,7 +1493,7 @@ namespace ContextToolbox
             {
                 while (offset < total || total == 0)
                 {
-                    ct.ThrowIfCancellationRequested();
+                    TransferControls.WaitPause(pauseGate, ct);
                     int read = total == 0 ? 0 : ReadExact(fs, buf, (int)Math.Min(chunkSz, total - offset));
                     if (total > 0 && read <= 0) break;
 
@@ -1401,8 +1562,9 @@ namespace ContextToolbox
 
         static void UploadPartToGDrive(
             ProxyHubConfig hubCfg, string localPath, string transferId, string partName,
-            CancellationToken ct, Action<long, long> onProgress, out string outUrl, out string outFileId, out string outFolderId)
+            CancellationToken ct, Action<long, long> onProgress, ManualResetEventSlim pauseGate, out string outUrl, out string outFileId, out string outFolderId)
         {
+            TransferControls.WaitPause(pauseGate, ct);
             outUrl = null;
             outFileId = null;
             outFolderId = null;
@@ -1440,15 +1602,16 @@ namespace ContextToolbox
             {
                 while (offset < total || total == 0)
                 {
-                    ct.ThrowIfCancellationRequested();
+                    TransferControls.WaitPause(pauseGate, ct);
                     int read = total == 0 ? 0 : ReadExact(fs, buf, (int)Math.Min(chunkSz, total - offset));
                     if (total > 0 && read <= 0) break;
 
                     for (int attempt = 0; attempt < 3; attempt++)
                     {
+                        var req = (HttpWebRequest)WebRequest.Create(sessionUri);
+                        using (TransferControls.Track(req, ct))
                         try
                         {
-                            var req = (HttpWebRequest)WebRequest.Create(sessionUri);
                             req.Method = "PUT";
                             req.AllowWriteStreamBuffering = false;
                             req.Timeout = 180000;
@@ -1466,7 +1629,7 @@ namespace ContextToolbox
                                     int written = 0;
                                     while (written < read)
                                     {
-                                        ct.ThrowIfCancellationRequested();
+                                        TransferControls.WaitPause(pauseGate, ct);
                                         int take = Math.Min(streamSlice, read - written);
                                         rs.Write(buf, written, take);
                                         written += take;
@@ -1504,8 +1667,9 @@ namespace ContextToolbox
                         catch (OperationCanceledException) { throw; }
                         catch (Exception)
                         {
+                            ct.ThrowIfCancellationRequested();
                             if (attempt >= 2) throw;
-                            Thread.Sleep(800 * (attempt + 1));
+                            TransferControls.SleepCancellable(800 * (attempt + 1), ct, pauseGate);
                         }
                     }
 
@@ -2338,6 +2502,18 @@ namespace ContextToolbox
             CancellationToken ct,
             Action<int, string> onProgress)
         {
+            return DownloadAndMergeItem(item, appCfg, hubCfg, devCfg, ct, onProgress, null);
+        }
+
+        public static string DownloadAndMergeItem(
+            CloudInboxItem item,
+            AppConfig appCfg,
+            ProxyHubConfig hubCfg,
+            DeviceTransferConfig devCfg,
+            CancellationToken ct,
+            Action<int, string> onProgress,
+            ManualResetEventSlim pauseGate)
+        {
             if (item == null || item.Manifest == null) throw new Exception("收件箱任务无效");
             var mf = item.Manifest;
             string ch = (item.Channel ?? mf.Channel ?? "gdrive").ToLowerInvariant();
@@ -2394,7 +2570,7 @@ namespace ContextToolbox
             int lastReportedPct = -1;
             for (int i = 0; i < mf.Chunks.Count; i++)
             {
-                ct.ThrowIfCancellationRequested();
+                TransferControls.WaitPause(pauseGate, ct);
                 var c = mf.Chunks[i];
                 string partPath = Path.Combine(saveDir, ChunkStreamEngine.SanitizeSafeFileName(c.PartName));
                 if (File.Exists(partPath) && new FileInfo(partPath).Length == c.Size)
@@ -2431,7 +2607,7 @@ namespace ContextToolbox
                             Message = msg
                         });
                     }
-                });
+                }, pauseGate);
                 doneSoFar += c.Size;
             }
 

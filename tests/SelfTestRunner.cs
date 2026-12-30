@@ -281,6 +281,54 @@ namespace ContextToolbox.SelfTests
             }
         }
 
+        static void TestShareTextAndPauseGate()
+        {
+            var mf = new TransferManifestDto
+            {
+                Version = 1,
+                TransferId = "test-share-001",
+                FileName = "滑雪录像.mp4",
+                TotalBytes = 12345,
+                TotalSha256 = "abc123",
+                ChunkMode = "count",
+                Channel = "s3",
+                Chunks = new List<TransferChunkDto>
+                {
+                    new TransferChunkDto { Index = 0, PartName = "滑雪录像.mp4.part1", Size = 12345, Sha256 = "abc123", DownloadUrl = "https://example.invalid/demo?sig=1" }
+                }
+            };
+            string share = TransferShareText.EncodeManifest(mf);
+            AssertTrue(share.StartsWith(TransferShareText.Prefix, StringComparison.Ordinal), "Share text must carry CTB-SHARE1 prefix");
+            var decoded = TransferShareText.Decode("  " + share + "\r\n");
+            AssertEqual(mf.FileName, decoded.FileName, "ShareText roundtrip filename mismatch");
+            AssertEqual(mf.Chunks[0].DownloadUrl, decoded.Chunks[0].DownloadUrl, "ShareText roundtrip url mismatch");
+            // plain JSON still decodes (compat)
+            var plain = TransferShareText.Decode(ChunkStreamEngine.SerializeManifest(mf));
+            AssertEqual(mf.TransferId, plain.TransferId, "Plain JSON manifest must still decode");
+
+            // Pause gate: cancelled wait must throw promptly even while paused
+            using (var gate = new ManualResetEventSlim(false))
+            using (var cts = new CancellationTokenSource())
+            {
+                var th = new Thread(() =>
+                {
+                    try { TransferControls.WaitPause(gate, cts.Token); } catch (OperationCanceledException) { }
+                }) { IsBackground = true };
+                th.Start();
+                Thread.Sleep(120);
+                AssertTrue(th.IsAlive, "WaitPause must block while gate is reset");
+                cts.Cancel();
+                AssertTrue(th.Join(2000), "WaitPause must unblock promptly on cancellation");
+            }
+            // Fast-cancel registration smoke: already-cancelled token aborts tracked request immediately (Track must not throw)
+            using (var cts2 = new CancellationTokenSource())
+            {
+                cts2.Cancel();
+                var req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:1/never");
+                using (TransferControls.Track(req, cts2.Token)) { }
+            }
+        }
+
         public static int Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
@@ -291,6 +339,7 @@ namespace ContextToolbox.SelfTests
             RunTest("ChunkStreamEngine 切片/中文名/同名防覆盖/小文件单卷/尾包并包/SHA-256 拦截", TestChunkSplitMergeChineseCollisionAndTamper);
             RunTest("DpapiHelper 本机加密往返 & WebDAV 预设目录", TestDpapiAndWebDavPresets);
             RunTest("HttpSend 302 跨源重定向跟随 + Authorization 头剥离 (OneDrive /content)", TestHttpSend302RedirectAndAuthStrip);
+            RunTest("TransferShareText CTB-SHARE1 往返 + PauseGate 阻塞/快速取消", TestShareTextAndPauseGate);
 
             Console.WriteLine("");
             Console.WriteLine("自测结果：通过 {0} 项，失败 {1} 项。", _passed, _failed);

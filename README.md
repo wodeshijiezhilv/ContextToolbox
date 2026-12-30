@@ -36,7 +36,9 @@
    - **首次安装**：点击快捷磁盘按钮选择安装路径（如 **`D:\右键工具箱`**），默认勾选清理早期散装旧版脚本（保留历史记录），点击 **「🚀 一键安装并初始化」**；
    - **覆盖升级**：安装向导会自动识别本机已安装路径并进入 **「🔄 就地无损升级」** 模式，升级前自动退守进程并备份配置到 `backups\pre_upgrade_*`，**100% 保留原有设置、多云商密钥、OAuth 账号与 SQLite 台账**（也支持一键跨目录迁移数据）；
    - **在线自动更新**：日常可在主控中心顶栏点击 **「🔄 检查更新」**（或由工具箱每日静默检查），校验 `SHA256SUMS.txt` 后一键无损热覆盖升级。
-3. **随时按 `F10`** 一键呼出工具箱控制中心，或在任意文件 / 文件夹 / 桌面空白处点击右键使用 **「右键菜单工具箱」**。
+3. **随时按 `F10`** 一键呼出/收起工具箱控制中心（单实例防抖防多开 + 非首屏页签懒加载秒开），或在任意文件 / 文件夹 / 桌面空白处点击右键使用二级分层的 **「右键菜单工具箱」**。
+
+> 完整版本变更记录请查阅 [`CHANGELOG.md`](CHANGELOG.md)（当前最新版：**`v1.2.0`**）。
 
 ---
 
@@ -62,7 +64,7 @@
 ### 4. 🌐 代理伴侣 · 资源下载中心 · 统一加密云同步
 - **🚀 智能代理化启动器（免 DLL 注入）**：
   - 三层自动嗅探本机活跃代理端口（Windows 系统代理注册表 → 活跃进程优先匹配 **V2rayN `10808/10809`**、**Throne `2080/2081`**、**Clash/Mihomo `7890/7897`** → 常用端口兜底）；
-  - 右键任意 `.exe` 或 `.lnk` 快捷方式 → **「🌐 走当前代理启动」**，或在控制中心一键代理启动 **Antigravity / OpenCode**；自动注入大小写全套 `HTTP_PROXY / HTTPS_PROXY / ALL_PROXY + NO_PROXY` 白名单（不干扰 SSH 内网），自动识别 Electron/Chromium 附加 `--proxy-server`。
+  - 右键任意 `.exe` 或 `.lnk` 快捷方式 → **「🌐 走当前代理启动」**，或在控制中心点击 **「📂 选择 EXE 走代理」** / **「📋 代理程序清单…」** 管理所有需要走代理的程序（展示名称、路径、模式/参数、状态，支持**双击直接复制路径**、一键代理启动、增删改，并持久化至 `proxy_hub.json` 随云同步跨机迁移）；自动注入大小写全套 `HTTP_PROXY / HTTPS_PROXY / ALL_PROXY + NO_PROXY` 白名单（不干扰 SSH 内网），自动识别 Electron/Chromium 附加 `--proxy-server`。
 - **📦 资源下载中心（多直链容错加速 + SHA256 校验）**：
   - 支持 `.zip` 自动解压与单文件 `.exe` 直装，自动轮询多个 GitHub 加速镜像（`gh-proxy.com` / `hk.gh-proxy.com` / 直连）并支持自定义远程 `manifest.json`；
   - 内置收录：
@@ -70,23 +72,24 @@
     - **sing-box 锁定兼容核心**、**V2rayN**、**Throne**
     - **Windows 右键管理（蓝点lilac `ContextMenuManager`）**：顶部一键 **「🧹 系统右键管理」** 直接打开或 1 秒自动下载，轻松治理系统里其他杂乱右键菜单。
 - **🔑 右键工具箱账号登录与全套加密云同步（支持顺带 V2rayN / SubProbe）**：
-  - 可从主控中心顶栏 **「🔑 账号与同步」** 或 **「⚙ 统一设置 → 🔑 账号与云同步」** 直达（也在代理中心保留快捷入口）；
+  - 可从主控中心顶栏 **「🔑 账号同步」** 或 **「⚙ 统一设置 → 🔑 配置同步与账号」** 直达（支持控制中心顶栏居中搜索框回车直达任意设置项，覆盖 **43 项**精确索引）；
   - 自由勾选同步范围：**工具箱设置 + 多云商密钥 + 外置右键**、**图片混淆密钥库 & 台账**、可选顺带 **V2rayN（`VACUUM INTO` 无锁热备 `guiNDB.db`）** 与 **SubProbe 订阅配置**；
-  - 支持 **7 大同步渠道**：**WebDAV（坚果云 / Alist / Nextcloud，无第三方限流最稳妥推荐）**、**S3 对象存储（复用设置）**、**OneDrive / Google Drive / 百度网盘 / Dropbox（自建 Auth Broker OAuth 登录绑定）** 以及 **本地加密包（`.enc`）**；
-  - 凭据与口令均通过 **Windows DPAPI（`CryptProtectData`）** 本机加密保存；云端密文采用 **PBKDF2-HMAC-SHA256（600,000 次迭代）+ HMAC-SHA256-CTR + Encrypt-then-MAC**，并支持 **时间戳多版本备份列表（查看 / 恢复指定版本 / 删除）** 与还原前自动写入 `backups\` 回滚快照。
+  - 支持 **7 大同步渠道**：**WebDAV 多服务商（InfiniCLOUD / 坚果云 / Alist / Nextcloud / 自定义，独立多档案保存）**、**S3 对象存储（复用设置）**、**OneDrive / Google Drive / 百度网盘 / Dropbox（支持免域名桌面回环 PKCE 直连，或按渠道独立填写自建 Auth 中转地址，带 `👁 显示/隐藏` 切换）** 以及 **本地加密包（`.enc`）**；
+  - 凭据与口令均通过 **Windows DPAPI（`CryptProtectData`）** 本机加密保存（**fail-closed**：加密失败直接报错中止，绝不明文落盘）；云端密文采用 **PBKDF2-HMAC-SHA256（600,000 次迭代）+ HMAC-SHA256-CTR + Encrypt-then-MAC**，并支持 **时间戳多版本备份列表（查看 / 恢复指定版本 / 删除）** 与还原前自动写入 `backups\` 回滚快照。
 
 ### 5. 🖼 图片无损混淆 & 实用整理工具箱
 - **图片无损混淆 / 解混淆**：支持 `JIGSAW`（拼图置乱）、`HILBERT`（希尔伯特曲线）、`XOR_NOISE`（像素流异或）、`SCANLINE`（扫描线置换）。默认输出到原图同目录并自动命名 **`A_混淆_时间戳.png` / `A_还原_时间戳.png`**；每次处理自动写入 SQLite 密钥台账（`toolbox_audit.db`），点击 **「📜 历史与密钥查询」** 随时找回忘记的密钥并一键回填还原！
 - **实用文件批处理套件**：批量解散文件夹、文件夹按扩展名/时间归档整理、筛选最新文件、生成目录清单（HTML / CSV）、项目代码 AI 打包、一键复制路径、MD5 / SHA256 校验。
-- **自定义外置顶层右键**：可将任意高频功能外置到右键一级菜单，紧邻「右键菜单工具箱 >」下方显示，支持自定义文案与排序。
+- **自定义外置顶层右键 & 二级分层菜单**：可将任意高频功能外置到右键一级菜单；主级联菜单按高频/低频分层收纳（`发送与云端分享 ▶` / `更多解锁操作 ▶` / `更多快捷工具 ▶` / `目录整理与打包工具 ▶` / `传输队列与收件箱 ▶`），避免单层膨胀。
 
-### 6. 📦 超大文件零压缩分包切片 & 多通道设备直传（`v1.1.0` 新增）
-- **零压缩纯二进制极速切片（兼作 Telegram 等大包切片工具）**：支持对数 GB 级 `.zip / .7z / .mp4 / .iso` 按 **固定份数（默认 10 份）** 或 **单卷上限（默认 600 MB，尾包 <35% 自动并入前一卷）** 顺序流切片，同步计算逐卷与整文件 SHA-256，产出 `.part001..N` 与 `.tbmanifest.json` 清单；支持右键 **「📦 大文件分包 / 设备直传」**（`--split-send`）或接收端导入清单（`--receive`）。
+### 6. 📦 超大文件零压缩分包切片 & 同账号零干预设备直传（`v1.1.0` ~ `v1.1.2`）
+- **同账号零干预静默直传（AB 机免复制链接/JSON）**：两端登录同一 Google Drive / OneDrive API / WebDAV（坚果云 / InfiniCLOUD / Alist）/ S3 通道（或共用桌面 OneDrive 同步盘），基于 `MachineGuid` 确定性设备名片互见在线设备；**≤100 MB 小文件原样零复制直传**，大文件自动分包并由对端后台守护每 15 秒静默拉取、校验 SHA-256、防覆盖合并落盘，托盘通知可直接点击定位文件；遇到切节点或瞬断网自动退避冷却重拉与 `Range` 断点续传。
+- **零压缩纯二进制极速切片（兼作 Telegram 等大包切片工具）**：支持对数 GB 级 `.zip / .7z / .mp4 / .iso` 按 **固定份数（默认 10 份）** 或 **单卷上限（默认 600 MB，尾包 <35% 自动并入前一卷）** 顺序流切片，同步计算逐卷与整文件 SHA-256，产出 `.part001..N` 与 `.tbmanifest.json` 清单；支持右键 **「📦 发送到我的设备」**（`--split-send`）或接收端 **「📥 云端收件箱」**（`--receive`），列表刷新保选中并支持移除纯本地记录。
 - **多通道上传与双模式高速拉取**：
-  - **OneDrive 同步收件箱**：直接写入桌面 OneDrive 设备收件箱，零额外服务器，对端自动落盘；
-  - **OneDrive Graph API / S3 预签名通道**：支持分片断点上传并自动获取 `@microsoft.graph.downloadUrl` 或 S3 预签名直链，接收端一键静默推入 **IDM (`IDMan.exe`)** 批量队列多线程拉取；
-  - **Google Drive API 通道**：支持 `resumable` 分块续传，接收端使用内置 **4~16 线程 HTTP `Range` 并发下载器**（自动携带并刷新 OAuth Bearer Token + 复用 ProxyHub 本地代理，绕过 >100 MB 网页病毒扫描拦截）。
-- **守护进程自动校验合并**：后台 `InboxAutoMergeLoop` 定时巡检收件目录，待全部分卷齐全、无 `.tmp/.idm/.tbpart` 残留且通过 `FileShare.None` 句柄释放检测后，自动流式合并、校验逐卷与整文件 SHA-256、防覆盖原子落盘并弹出托盘气泡（可选合并后自动清理临时分卷）。
+  - **OneDrive 同步收件箱**：直接写入桌面 OneDrive 设备收件箱，免翻墙零额外服务器，对端自动落盘；
+  - **OneDrive Graph API / S3 预签名通道**：支持分片断点上传与 `302` 跨源重定向自动跟随，获取 `@microsoft.graph.downloadUrl` 或 S3 预签名直链，支持推入 **IDM (`IDMan.exe`)** 批量队列或内置多线程拉取；
+  - **Google Drive API 通道**：支持 **16 MB** `resumable` 流式分块续传 + 最多 **3 线程多卷并发上传**；接收端内置 **4~16 线程 HTTP `Range` 并发下载器**（自动刷新 OAuth Bearer Token + 复用 ProxyHub 代理 + 单段瞬断续传）。
+- **守护进程自动校验合并**：后台 `InboxAutoMergeLoop` 定时巡检收件目录，待全部分卷齐全、无 `.tmp/.idm/.tbpart` 残留且通过 `FileShare.None` 句柄释放检测后，自动流式合并、校验逐卷与整文件 SHA-256、防覆盖原子落盘并弹出托盘气泡（可选合并后自动清理临时分卷与云端副本）。
 
 ### 7. 🛡 ClipGuard 剪贴板守护 & 网易 UU 远程断环
 - 事件驱动监控剪贴板编码乱码与富文本异常，自动识别并断开网易 UU 远程双连导致的剪贴板回环覆盖；内置代次防抖与崩溃退避保护，常驻内存极低。
@@ -148,16 +151,20 @@ D:\右键工具箱\
 任何 Windows 10 / 11 均自带 `.NET Framework 4.x` 编译器 `csc.exe`，直接在仓库根目录运行：
 
 ```powershell
-# 一键检查 UTF-8 BOM/CRLF、编译绿色核心并生成单文件便携安装器
+# 一键检查 UTF-8 BOM/CRLF、编译绿色核心（/warn:4 /warnaserror+）、执行 7 项核心自测并生成安装器
 .\Build-Setup.ps1
+# 仅跑 BOM 校验 + 编译零警告 + 7 项自测
+.\tests\Run-SelfTests.ps1
 # 或直接双击 打包.bat
 ```
 
-产物位于：
-- `dist\ContextToolbox_amd64-Setup.exe`（及根目录同版安装包、`dist\右键工具箱.exe`，支持首次便携安装与就地无损升级 / `--silent-upgrade`）
+产物位于 `dist\`（不污染仓库根目录）：
+- `dist\ContextToolbox_amd64-Setup.exe`（及本地副本 `dist\右键工具箱.exe`，支持首次便携安装与就地无损升级 / `--silent-upgrade`）
 - `dist\ContextToolbox-vX.Y.Z-win64-bin.zip`（用于 GitHub Releases 自动联网更新的纯二进制更新包）
 - `dist\SHA256SUMS.txt`（各发行产物 SHA-256 校验摘要，自动更新器强制校验）
 - `dist\ContextToolbox.exe` + `FastCopyEngine.exe` + `ClipGuard.exe` + `ClipProbe.exe`
+
+同时提供 [`ContextToolbox.csproj`](ContextToolbox.csproj) 便于 IDE 导航，并配置 GitHub Actions Windows CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）自动双构建验证 `csc.exe` 与 `dotnet build`。
 
 ### 配合发布 SubProbe 到资源下载中心（可选）
 1. 在 `SubProbe` 目录运行 `.\build_dist.ps1 -Version "0.2.1"`，生成 `SubProbe-v0.2.1-win64.zip` 与含 SHA256 的 `manifest.json`；

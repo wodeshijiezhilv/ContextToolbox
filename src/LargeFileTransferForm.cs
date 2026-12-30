@@ -18,6 +18,7 @@ namespace ContextToolbox
         readonly int _initialTab;
         DeviceTransferConfig _devCfg;
         CancellationTokenSource _cts;
+        readonly ManualResetEventSlim _pauseGate = new ManualResetEventSlim(true);
         System.Windows.Forms.Timer _liveTimer;
 
         TabControl _tabs;
@@ -30,7 +31,7 @@ namespace ContextToolbox
         CheckBox _chkSendMergeTail;
         Label _lblSendAuthHint, _lblSendStatus;
         SmoothProgressBar _barSend;
-        Button _btnQuickChannelSetup, _btnRefreshDevices, _btnSendStart, _btnSendCancel, _btnCopyManifest;
+        Button _btnQuickChannelSetup, _btnRefreshDevices, _btnSendStart, _btnSendCancel, _btnSendPause, _btnCopyManifest;
         List<DeviceCardDto> _knownDevices = new List<DeviceCardDto>();
         readonly List<string> _sendChannelKeys = new List<string>();
         string _lastPublishedManifestJson;
@@ -42,7 +43,7 @@ namespace ContextToolbox
         Label _lblInboxPollState, _lblRecvStatus;
         DoubleBufferedListView _lvInbox;
         SmoothProgressBar _barRecv;
-        Button _btnRefreshInbox, _btnDownloadSelected, _btnDeleteCloudSelected, _btnRecvCancel, _btnImportExternal;
+        Button _btnRefreshInbox, _btnDownloadSelected, _btnDeleteCloudSelected, _btnRecvCancel, _btnRecvPause, _btnImportExternal;
         List<CloudInboxItem> _cloudItems = new List<CloudInboxItem>();
         string _lastInboxRenderSig = "";
 
@@ -171,7 +172,42 @@ namespace ContextToolbox
 
         void CancelRunning()
         {
+            try { _pauseGate.Set(); } catch { }
             if (_cts != null) { try { _cts.Cancel(); } catch { } }
+        }
+
+        void TogglePause(Button btn)
+        {
+            if (btn == null) return;
+            if (_pauseGate.IsSet)
+            {
+                _pauseGate.Reset();
+                btn.Text = "▶ 继续";
+            }
+            else
+            {
+                _pauseGate.Set();
+                btn.Text = "⏸ 暂停";
+            }
+        }
+
+        void ResetPauseButtons()
+        {
+            try { _pauseGate.Set(); } catch { }
+            if (_btnSendPause != null) { _btnSendPause.Enabled = false; _btnSendPause.Text = "⏸ 暂停"; }
+            if (_btnRecvPause != null) { _btnRecvPause.Enabled = false; _btnRecvPause.Text = "⏸ 暂停"; }
+        }
+
+        void BeginPauseable(Button pauseBtn)
+        {
+            ResetPauseButtons();
+            if (pauseBtn != null) pauseBtn.Enabled = true;
+        }
+
+        void EndPauseable(Button pauseBtn)
+        {
+            ResetPauseButtons();
+            if (pauseBtn != null) pauseBtn.Enabled = false;
         }
 
         // =====================================================================
@@ -338,13 +374,26 @@ namespace ContextToolbox
             _btnSendCancel.Enabled = false;
             _btnSendCancel.Click += (s, e) => CancelRunning();
 
-            _btnCopyManifest = UiTheme.CreateButton("📋 复制清单发给未登录朋友", 522, 488, 214, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnSendPause = UiTheme.CreateButton("⏸ 暂停", 322, 488, 76, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnSendPause.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _btnSendPause.Enabled = false;
+            _btnSendPause.Click += (s, e) => TogglePause(_btnSendPause);
+
+            _btnCopyManifest = UiTheme.CreateButton("📋 复制分享文本发给朋友", 522, 488, 214, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             _btnCopyManifest.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             _btnCopyManifest.Enabled = false;
             _btnCopyManifest.Click += (s, e) =>
             {
-                if (!string.IsNullOrEmpty(_lastPublishedManifestJson) && UiTheme.CopyTextSafe(_lastPublishedManifestJson))
-                    _lblSendStatus.Text = "✔ 已复制 .tbmanifest.json 清单到剪贴板（发给未登录同账号的朋友导入即可）。";
+                if (string.IsNullOrEmpty(_lastPublishedManifestJson)) return;
+                string shareText;
+                try
+                {
+                    var parsed = ChunkStreamEngine.ParseManifestJson(_lastPublishedManifestJson);
+                    shareText = TransferShareText.EncodeManifest(parsed);
+                }
+                catch { shareText = _lastPublishedManifestJson; }
+                if (UiTheme.CopyTextSafe(shareText))
+                    _lblSendStatus.Text = "✔ 已复制免登录分享文本（CTB-SHARE1）到剪贴板：直接发给未登录同账号的朋友，对方粘贴导入即可下载。S3 预签名直链天然免登录；其他通道如需授权，对方登录发送方账号后亦可接收。";
             };
 
             card.Controls.AddRange(new Control[]
@@ -356,7 +405,7 @@ namespace ContextToolbox
                 _lblSendAuthHint, _btnQuickChannelSetup,
                 lMode, _cboSendMode, _numSendVal, _lblSendValUnit, _chkSendMergeTail,
                 _lblSendPlanHint, _txtSendLog, _barSend, _lblSendStatus,
-                _btnSendStart, _btnSendCancel, _btnCopyManifest
+                _btnSendStart, _btnSendCancel, _btnSendPause, _btnCopyManifest
             });
             RefreshSendChannelHint();
             UpdateSendStrategyUi();
@@ -706,6 +755,7 @@ namespace ContextToolbox
 
             _btnSendStart.Enabled = false;
             _btnSendCancel.Enabled = true;
+            BeginPauseable(_btnSendPause);
             _btnCopyManifest.Enabled = false;
             _lastPublishedManifestJson = null;
             _barSend.Value = 0;
@@ -813,7 +863,7 @@ namespace ContextToolbox
                                                 ? string.Format("正在直传：{0} ({1}/{2} · {3})", c.PartName, FormatUtil.FormatBytes(overall), FormatUtil.FormatBytes(totalBytes), spd)
                                                 : string.Format("并发上传中（已完成 {0}/{1} 卷 · {2}/{3} · {4}）", doneCnt, mf.Chunks.Count, FormatUtil.FormatBytes(overall), FormatUtil.FormatBytes(totalBytes), spd);
                                         });
-                                    }, out url, out fid, out s3k, out folderId);
+                                    }, _pauseGate, out url, out fid, out s3k, out folderId);
 
                                     Interlocked.Exchange(ref partSent[idx], c.Size);
                                     c.DownloadUrl = url;
@@ -859,6 +909,7 @@ namespace ContextToolbox
                     {
                         _btnSendStart.Enabled = true;
                         _btnSendCancel.Enabled = false;
+                        EndPauseable(_btnSendPause);
                         _barSend.Value = 100;
                         _lastPublishedManifestJson = mfJson;
                         _btnCopyManifest.Enabled = true;
@@ -877,6 +928,7 @@ namespace ContextToolbox
                     {
                         _btnSendStart.Enabled = true;
                         _btnSendCancel.Enabled = false;
+                        EndPauseable(_btnSendPause);
                         _lblSendStatus.Text = "❌ 发送失败：" + ex.Message;
                         ModernDialog.Show(this, "设备直传失败", ex.Message, ModernDialogType.Error);
                     });
@@ -1012,6 +1064,11 @@ namespace ContextToolbox
             _btnRecvCancel.Enabled = false;
             _btnRecvCancel.Click += (s, e) => CancelRunning();
 
+            _btnRecvPause = UiTheme.CreateButton("⏸ 暂停", 446, 488, 72, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnRecvPause.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _btnRecvPause.Enabled = false;
+            _btnRecvPause.Click += (s, e) => TogglePause(_btnRecvPause);
+
             var btnOpenInboxBottom = UiTheme.CreateButton("📂 打开收件箱文件夹", 562, 488, 174, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             btnOpenInboxBottom.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             btnOpenInboxBottom.Click += (s, e) => OpenInboxFolder();
@@ -1020,7 +1077,7 @@ namespace ContextToolbox
             {
                 lblH, optBox, _lblInboxPollState, _btnRefreshInbox, _btnImportExternal,
                 _lvInbox, _barRecv, _lblRecvStatus,
-                _btnDownloadSelected, _btnDeleteCloudSelected, _btnRecvCancel, btnOpenInboxBottom
+                _btnDownloadSelected, _btnDeleteCloudSelected, _btnRecvCancel, _btnRecvPause, btnOpenInboxBottom
             });
         }
 
@@ -1221,6 +1278,7 @@ namespace ContextToolbox
 
             _btnDownloadSelected.Enabled = false;
             _btnRecvCancel.Enabled = true;
+            BeginPauseable(_btnRecvPause);
             _barRecv.Value = 0;
 
             ThreadPool.QueueUserWorkItem(_ =>
@@ -1230,11 +1288,12 @@ namespace ContextToolbox
                     string outFile = CloudDeviceInboxEngine.DownloadAndMergeItem(item, appCfg, hubCfg, devCfg, ct, (pct, msg) =>
                     {
                         SafeUi(() => { _barRecv.Value = pct; _lblRecvStatus.Text = msg; });
-                    });
+                    }, _pauseGate);
                     SafeUi(() =>
                     {
                         _btnDownloadSelected.Enabled = true;
                         _btnRecvCancel.Enabled = false;
+                        EndPauseable(_btnRecvPause);
                         _barRecv.Value = 100;
                         RefreshCloudInboxAsync();
                         if (!string.IsNullOrEmpty(outFile))
@@ -1249,6 +1308,7 @@ namespace ContextToolbox
                     {
                         _btnDownloadSelected.Enabled = true;
                         _btnRecvCancel.Enabled = false;
+                        EndPauseable(_btnRecvPause);
                         _lblRecvStatus.Text = "❌ 接收失败：" + ex.Message;
                         ModernDialog.Show(this, "接收下载失败", ex.Message, ModernDialogType.Error);
                     });
@@ -1311,7 +1371,7 @@ namespace ContextToolbox
                 try
                 {
                     string clip = Clipboard.GetText();
-                    var mf = ChunkStreamEngine.ParseManifestJson(clip);
+                    var mf = TransferShareText.Decode(clip);
                     ConfirmAndReceiveExternalManifest(mf);
                 }
                 catch (Exception ex) { ModernDialog.Show(this, "清单解析失败", ex.Message, ModernDialogType.Warning); }
@@ -1327,8 +1387,12 @@ namespace ContextToolbox
 
         void ConfirmAndReceiveExternalManifest(TransferManifestDto mf)
         {
-            if (MessageBox.Show(string.Format("检测到外部分享清单：\n\n文件：{0}\n大小：{1}（共 {2} 卷）\n通道：{3}\n\n是否立即下载并校验合并到收件箱？",
-                mf.FileName, FormatUtil.FormatBytes(mf.TotalBytes), mf.Chunks.Count, CloudDeviceInboxEngine.GetChannelDisplayName(mf.Channel)),
+            string chName = CloudDeviceInboxEngine.GetChannelDisplayName(mf.Channel);
+            string shareHint = string.Equals(mf.Channel, "s3", StringComparison.OrdinalIgnoreCase)
+                ? "\n\n（S3 预签名直链免登录，非同账号亦可直接下载）"
+                : "\n\n（非同账号提示：该通道直链可能需要发送方账号授权；若下载 401/403，请登录发送方同渠道账号后重试，或请对方改用 S3 分享。）";
+            if (MessageBox.Show(string.Format("检测到外部分享清单：\n\n文件：{0}\n大小：{1}（共 {2} 卷）\n通道：{3}{4}\n\n是否立即下载并校验合并到收件箱？",
+                mf.FileName, FormatUtil.FormatBytes(mf.TotalBytes), mf.Chunks.Count, chName, shareHint),
                 "接收外部分享清单", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
             var item = new CloudInboxItem
