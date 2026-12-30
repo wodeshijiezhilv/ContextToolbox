@@ -1,12 +1,18 @@
 # 更新日志（CHANGELOG）
 
 > 仓库：https://github.com/wodeshijiezhilv/ContextToolbox  
-> 当前版本：**`v1.2.0`**（2026-12-30 · 本地自查就绪，待发版）｜最近已发布 Release：**[`v1.1.2`](https://github.com/wodeshijiezhilv/ContextToolbox/releases/tag/v1.1.2)**  
+> 最新正式版：**[`v1.2.0`](https://github.com/wodeshijiezhilv/ContextToolbox/releases/tag/v1.2.0)**（2026-12-30）  
 > 说明：早期含已知 Bug 的 `v1.1.0`、`v1.1.1` Release 与对应 tag 已按发版策略清理删除。
 
 ---
 
 ## [v1.2.0] — 2026-12-30（暂停/快速取消 + 非同账号分享文本 + 自动更新 302 修复）
+
+- **提交记录**：[`2553b56`](https://github.com/wodeshijiezhilv/ContextToolbox/commit/2553b566667fc24e8f048e10d4d2f38d1359b138) + [`4c2d08f`](https://github.com/wodeshijiezhilv/ContextToolbox/commit/4c2d08f58809299f120e3f64e2802b48c27d2b52)
+- **Release 资产**：
+  - `ContextToolbox_amd64-Setup.exe`（434,688 B · SHA-256: `dbe6136709314bc4af2515419980a0e87fed5915dfebd04cb1107fda95e9b3c2`）
+  - `ContextToolbox-v1.2.0-win64-bin.zip`（SHA-256: `1badec65c578fc5fe5586352bce7ec21ded35644a322287095c7919a804269ab`）
+  - `SHA256SUMS.txt`
 
 ### 🐛 关键 Bug 修复
 - **修复 GitHub Release 自动更新下载 `HTTP 302` 失败（P0）**：
