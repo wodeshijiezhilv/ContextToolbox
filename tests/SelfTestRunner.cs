@@ -329,6 +329,65 @@ namespace ContextToolbox.SelfTests
             }
         }
 
+        static void TestAutoUpdateRedirectAndShaParsing()
+        {
+            string hex = "d883cc20e96ae717a064290f0bd5d38037af10ffabbec414ac948c4d55f8852b";
+            string sumsBom = "\uFEFF" + hex + "  *ContextToolbox-v1.1.2-win64-bin.zip\r\n" +
+                             "984169d53c08ed3bc22d3c7ce04e459cb61b447e7602ad57f916db6a8eb4efd7  ContextToolbox_amd64-Setup.exe\r\n";
+            AssertEqual(hex, AutoUpdateEngine.ParseExpectedSha256(sumsBom, "ContextToolbox-v1.1.2-win64-bin.zip"), "ParseExpectedSha256 must handle BOM and * prefix");
+
+            // 模拟 GitHub Release 资产下载返回 302 Redirect -> CDN 返回 200 正文
+            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            byte[] payload = Encoding.UTF8.GetBytes("FAKE_ZIP_PAYLOAD_20261230");
+            var srv = new Thread(() =>
+            {
+                try
+                {
+                    for (int i = 0; i < 2; i++)
+                    {
+                        using (var client = listener.AcceptTcpClient())
+                        using (var ns = client.GetStream())
+                        {
+                            client.ReceiveTimeout = 5000;
+                            byte[] buf = new byte[4096];
+                            int n = ns.Read(buf, 0, buf.Length);
+                            string req = Encoding.ASCII.GetString(buf, 0, Math.Max(0, n));
+                            if (req.StartsWith("GET /dl-start", StringComparison.Ordinal))
+                            {
+                                string resp = "HTTP/1.1 302 Found\r\nLocation: http://localhost:" + port + "/dl-final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                                byte[] rb = Encoding.ASCII.GetBytes(resp);
+                                ns.Write(rb, 0, rb.Length);
+                            }
+                            else
+                            {
+                                string hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: " + payload.Length + "\r\nConnection: close\r\n\r\n";
+                                byte[] hb = Encoding.ASCII.GetBytes(hdr);
+                                ns.Write(hb, 0, hb.Length);
+                                ns.Write(payload, 0, payload.Length);
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }) { IsBackground = true };
+            srv.Start();
+
+            string tmpFile = Path.Combine(Path.GetTempPath(), "ctb_upd_302_test_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".bin");
+            try
+            {
+                AutoUpdateEngine.DownloadFileWithMirrors("http://127.0.0.1:" + port + "/dl-start", tmpFile, new ProxyHubConfig { ProxyMode = "manual", ManualProxy = "" }, null);
+                AssertTrue(File.Exists(tmpFile), "Downloaded file must exist after 302 redirect");
+                AssertEqual(Encoding.UTF8.GetString(payload), File.ReadAllText(tmpFile, Encoding.UTF8), "Downloaded file payload mismatch after 302 redirect");
+            }
+            finally
+            {
+                try { listener.Stop(); } catch { }
+                try { if (File.Exists(tmpFile)) File.Delete(tmpFile); } catch { }
+            }
+        }
+
         public static int Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
@@ -340,6 +399,7 @@ namespace ContextToolbox.SelfTests
             RunTest("DpapiHelper 本机加密往返 & WebDAV 预设目录", TestDpapiAndWebDavPresets);
             RunTest("HttpSend 302 跨源重定向跟随 + Authorization 头剥离 (OneDrive /content)", TestHttpSend302RedirectAndAuthStrip);
             RunTest("TransferShareText CTB-SHARE1 往返 + PauseGate 阻塞/快速取消", TestShareTextAndPauseGate);
+            RunTest("AutoUpdateEngine 302 下载跟随 + SHA256SUMS BOM/星号解析", TestAutoUpdateRedirectAndShaParsing);
 
             Console.WriteLine("");
             Console.WriteLine("自测结果：通过 {0} 项，失败 {1} 项。", _passed, _failed);

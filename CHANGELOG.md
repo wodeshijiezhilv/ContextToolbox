@@ -1,17 +1,30 @@
 # 更新日志（CHANGELOG）
 
 > 仓库：https://github.com/wodeshijiezhilv/ContextToolbox  
-> 最新正式版：**[`v1.2.0`](https://github.com/wodeshijiezhilv/ContextToolbox/releases/tag/v1.2.0)**（2026-12-30）  
+> 当前版本：**`v1.2.0`**（2026-12-30 · 本地自查就绪，待发版）｜最近已发布 Release：**[`v1.1.2`](https://github.com/wodeshijiezhilv/ContextToolbox/releases/tag/v1.1.2)**  
 > 说明：早期含已知 Bug 的 `v1.1.0`、`v1.1.1` Release 与对应 tag 已按发版策略清理删除。
 
 ---
 
-## [v1.2.0] — 2026-12-30（暂停/快速取消 + 非同账号分享文本）
+## [v1.2.0] — 2026-12-30（暂停/快速取消 + 非同账号分享文本 + 自动更新 302 修复）
 
-- **快速取消**：[`src/LargeFileTransferEngine.cs`](src/LargeFileTransferEngine.cs) 新增 `TransferControls.Track()`，令牌取消即 `HttpWebRequest.Abort()`，阻塞的 `GetResponse/Read/Write` 立即中断；重试退避改 `SleepCancellable` 分片检查，提示已贯通探测/单流/分段下载与 WebDAV/GDrive 上传。
-- **暂停/继续**：`ManualResetEventSlim pauseGate` 贯通 `MultiThreadHttpDownloader`、`CloudChunkTransferEngine.UploadPartStreamingEx`（本地/S3/WebDAV/OneDrive/GDrive）、`CloudDeviceInboxEngine.DownloadAndMergeItem`；设备直传发送/接收页新增「⏸暂停/▶继续」按钮，开始/结束/取消自动复位。已下载分卷保留在 `_parts_*`，`.tbpart` 可续传跳过。
-- **非同账号分享（最小链路）**：新增 `TransferShareText`（`CTB-SHARE1:` + 清单 JSON Base64）。发送页「📋 复制分享文本发给朋友」，接收页剪贴板导入自动识别并提示通道授权差异：S3 预签名直链天然免登录；GDrive/OneDrive/WebDAV 直链可能仍需发送方账号授权，确认框已明确说明并建议改用 S3。未引入 croc 二进制与 S3 6 位取件码索引，后续实测再评估。
-- **自测**：[`tests/SelfTestRunner.cs`](tests/SelfTestRunner.cs) 新增第 7 项，覆盖分享文本往返、`WaitPause` 阻塞与取消唤醒、`Track` 注册冒烟；`Run-SelfTests.ps1` **7/7 通过**（含 BOM/CRLF 与 `/warnaserror+` 零警告）。
+### 🐛 关键 Bug 修复
+- **修复 GitHub Release 自动更新下载 `HTTP 302` 失败（P0）**：
+  - 根因：`.NET Framework 4.x` 下 `HttpWebRequest.AllowAutoRedirect = false` 收到 GitHub Release 资产 `HTTP 302 Found`（`Content-Length: 0`）时走 `try` 正常返回而非 `WebException`，导致 `AutoUpdateEngine.DownloadFileSingleAttempt` 写出 0 字节文件、旧版 `v1.1.1` `DownloadSmallWithMirrors` 拿到空 `SHA256SUMS.txt` 报「未找到哈希条目，已拒绝安装」。
+  - 修复：[`src/AutoUpdateEngine.cs`](src/AutoUpdateEngine.cs) 在 `DownloadFileSingleAttempt` 的 `try` 分支补齐 `3xx` 重定向跟随并拒绝 0 字节落盘；`DownloadSmallWithMirrors` 拒绝 0 字节正文并自动切换备用镜像；`ParseExpectedSha256` 兼容 UTF-8 BOM 与 `*` 前缀。
+  - 说明：已安装 `v1.1.1` 的机器需先手动覆盖一次 `v1.2.0` 安装包，自 `v1.2.0` 起后续在线自动更新可正常无损升级。
+- **修复 v1.2.0 传输与分享自查缺陷（P1）**：
+  - **OneDrive 非同账号 `CTB-SHARE1:` 免登录接收**：[`src/LargeFileTransferEngine.cs`](src/LargeFileTransferEngine.cs) `DownloadAndMergeItem` 仅在本机已绑定 OneDrive 或清单缺 URL 时才调用 Graph 刷新直链，刷新失败时自动回退清单内预签名 `DownloadUrl`，避免未登录好友直接报「尚未绑定 OneDrive 账号」；外部分享导入清空 `RemoteManifestId/RemoteFolderId`，防止误删发送方云端副本。
+  - **全通道快速取消与流式暂停闭环**：[`src/LargeFileTransferEngine.cs`](src/LargeFileTransferEngine.cs) 将 `UploadPartToWebDav` 的 `GetResponse()` 纳入 `TransferControls.Track`，并将 `UploadPartToOneDrive` 升级为 256 KB 流式推送 + `Track` + `WaitPause` + 3 次可取消重试；[`src/LargeFileTransferForm.cs`](src/LargeFileTransferForm.cs) 单独捕获取消事件，手动中止时安静重置状态栏（不再弹出红色错误窗），暂停时明确更新状态提示，收件箱底栏按钮收紧避免 `MinimumSize(760, 580)` 重叠，剪贴板导入菜单文案补齐 `CTB-SHARE1` 标识。
+  - **预设模板脱敏**：[`src/CloudAccountEngine.cs`](src/CloudAccountEngine.cs) InfiniCLOUD 默认 URL 改为 `https://<你的服务器名>.infini-cloud.net/dav/ContextToolbox/` 通用占位符。
+
+### ✨ 新增功能
+- **快速取消**：[`src/LargeFileTransferEngine.cs`](src/LargeFileTransferEngine.cs) 新增 `TransferControls.Track()`，令牌取消即 `HttpWebRequest.Abort()`，阻塞的 `GetResponse/Read/Write` 立即中断；重试退避改 `SleepCancellable` 分片检查，贯通探测/单流/分段下载与 WebDAV/OneDrive/GDrive/S3 上传。
+- **暂停/继续**：`ManualResetEventSlim pauseGate` 贯通 `MultiThreadHttpDownloader`、`CloudChunkTransferEngine.UploadPartStreamingEx`（本地/S3/WebDAV/OneDrive/GDrive）、`CloudDeviceInboxEngine.DownloadAndMergeItem`；设备直传发送/接收页新增「⏸ 暂停 / ▶ 继续」按钮，开始/结束/取消自动复位。已下载分卷保留在 `_parts_*`，`.tbpart` 可续传跳过。
+- **非同账号分享（最小链路）**：新增 `TransferShareText`（`CTB-SHARE1:` + 清单 JSON Base64）。发送页「📋 复制分享文本发给朋友」，接收页剪贴板导入自动识别并提示通道授权差异：S3 / OneDrive 预签名直链可免登录直下；GDrive / WebDAV 直链如需授权，确认框已明确提示。未引入 croc 二进制与 S3 6 位取件码索引，后续实测再评估。
+
+### ✅ 自动化自测
+- [`tests/SelfTestRunner.cs`](tests/SelfTestRunner.cs) 扩展至 **8 项**（新增第 7 项 `CTB-SHARE1` + 暂停/取消闸门、第 8 项 `AutoUpdateEngine` 本地回环 `302 -> 200` 下载跟随 + `SHA256SUMS` BOM/`*` 解析）；`Run-SelfTests.ps1` **8/8 通过**（含 BOM/CRLF 与 `/warnaserror+` 零警告）。
 
 ---
 

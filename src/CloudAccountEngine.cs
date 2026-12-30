@@ -176,8 +176,8 @@ namespace ContextToolbox
                 Id = "infinicloud",
                 Title = "InfiniCLOUD (TeraCLOUD · 20GB+ 免月流限 · 同步+大文件直传推荐)",
                 ShortName = "InfiniCLOUD",
-                DefaultUrl = "https://ugui.infini-cloud.net/dav/ContextToolbox/",
-                Hint = "日本老牌免费 20GB+ WebDAV，无苛刻月流量限制，兼顾配置备份与跨机大文件自动直传。"
+                DefaultUrl = "https://<你的服务器名>.infini-cloud.net/dav/ContextToolbox/",
+                Hint = "日本老牌免费 20GB+ WebDAV，无苛刻月流量限制，兼顾配置备份与跨机大文件自动直传（请在 InfiniCLOUD My Page 查看你的专属服务器域名替换 <你的服务器名>）。"
             },
             new WebDavPresetDef
             {

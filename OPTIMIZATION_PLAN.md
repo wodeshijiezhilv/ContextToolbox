@@ -297,7 +297,8 @@
 
 ### 3. 本轮评估清单（先评估，后决定纳入与否）
 
-- [x] **快速取消优先于暂停（已落地）**：[`LargeFileTransferEngine.cs`](src/LargeFileTransferEngine.cs) 新增 `TransferControls.Track()`——令牌取消即 `HttpWebRequest.Abort()`，阻塞的 `GetResponse/Read/Write` 立即中断；重试退避改 `SleepCancellable` 分片检查。验收：自测覆盖已取消令牌的 `Track` 注册与 `WaitPause` 2s 内唤醒。
-- [x] **暂停范围收窄（已落地）**：`pauseGate` 贯通 `MultiThreadHttpDownloader`（探测/单流/分段）、`CloudChunkTransferEngine.UploadPartStreamingEx`（本地/S3/WebDAV/OneDrive/GDrive）、`DownloadAndMergeItem`；设备直传窗口发送/接收页新增「⏸暂停/▶继续」按钮（单闸门、开始复位、结束/取消复位）。分卷已下载字节保留在 `_parts_*`、`.tbpart` 可被下次接收跳过/续传，S3 沿用其分片闸门。
-- [x] **统一验收用例（已落地）**：[`tests/SelfTestRunner.cs`](tests/SelfTestRunner.cs) 第 7 项覆盖分享文本往返、暂停阻塞与取消唤醒；`Run-SelfTests.ps1` **7/7 通过**（含 BOM/CRLF 与 `/warnaserror+`）。
-- [x] **非同账号分享最小链路（已落地）**：未引入 croc 二进制与 S3 6 位取件码索引；改为复用现有预签名直链 + `CTB-SHARE1:` 分享文本（清单 JSON Base64），发送页「复制分享文本发给朋友」、接收页剪贴板导入自动识别。S3 天然免登录；GDrive/OneDrive/WebDAV 直链仍可能需发送方授权，导入确认框已明确提示并建议改 S3。后续实测若需取件码/口令体验再评估方案 A/B。
+- [x] **快速取消优先于暂停（已落地并完成自查加固）**：[`LargeFileTransferEngine.cs`](src/LargeFileTransferEngine.cs) 新增 `TransferControls.Track()`——令牌取消即 `HttpWebRequest.Abort()`，阻塞的 `GetResponse/Read/Write` 立即中断；重试退避改 `SleepCancellable` 分片检查，已覆盖 WebDAV（含 `GetResponse`）、OneDrive（256 KB 流式分块）、GDrive、S3 与多线程下载器；手动中止安静重置状态栏不弹红色报错窗。
+- [x] **暂停范围收窄（已落地）**：`pauseGate` 贯通 `MultiThreadHttpDownloader`（探测/单流/分段）、`CloudChunkTransferEngine.UploadPartStreamingEx`（本地/S3/WebDAV/OneDrive/GDrive）、`DownloadAndMergeItem`；设备直传窗口发送/接收页新增「⏸ 暂停 / ▶ 继续」按钮（单闸门、状态栏暂停提示、开始复位、结束/取消复位），收件箱底栏宽度已收敛避免 `MinimumSize(760, 580)` 重叠。分卷已下载字节保留在 `_parts_*`、`.tbpart` 可被下次接收跳过/续传。
+- [x] **GitHub Release 自动更新 `HTTP 302` 修复（已落地）**：[`AutoUpdateEngine.cs`](src/AutoUpdateEngine.cs) 修复 `.NET Framework 4.x` 下 `AllowAutoRedirect=false` 收到 `302` 走 `try` 分支写出 0 字节文件的问题，并强化 `DownloadSmallWithMirrors` 拒空正文与 `ParseExpectedSha256` BOM 兼容。
+- [x] **统一验收用例（已落地）**：[`tests/SelfTestRunner.cs`](tests/SelfTestRunner.cs) 扩展至 **8 项**（第 7 项分享文本往返/暂停取消，第 8 项 `AutoUpdateEngine` 本地回环 `302 -> 200` 下载跟随 + `SHA256SUMS` 解析）；`Run-SelfTests.ps1` **8/8 通过**（含 BOM/CRLF 与 `/warnaserror+`）。
+- [x] **非同账号分享最小链路（已落地并补齐 OneDrive 免登录回退）**：未引入 croc 二进制与 S3 6 位取件码索引；改为复用现有预签名直链 + `CTB-SHARE1:` 分享文本（清单 JSON Base64），发送页「复制分享文本发给朋友」、接收页剪贴板导入自动识别；OneDrive 未登录时直接回退清单预签名直链且外部分享导入清空远端删除 ID 保护发送方云端副本。后续实测若需取件码/口令体验再评估方案 A/B。

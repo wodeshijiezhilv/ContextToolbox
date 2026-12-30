@@ -1441,22 +1441,33 @@ namespace ContextToolbox
             byte[] buf = new byte[512 * 1024];
             long sent = 0;
             using (TransferControls.Track(req, ct))
-            using (var fs = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var rs = req.GetRequestStream())
             {
-                int n;
-                while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+                try
                 {
-                    TransferControls.WaitPause(pauseGate, ct);
-                    rs.Write(buf, 0, n);
-                    sent += n;
-                    if (onProgress != null) onProgress(sent, total);
+                    using (var fs = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (var rs = req.GetRequestStream())
+                    {
+                        int n;
+                        while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            TransferControls.WaitPause(pauseGate, ct);
+                            rs.Write(buf, 0, n);
+                            sent += n;
+                            if (onProgress != null) onProgress(sent, total);
+                        }
+                    }
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        int code = (int)resp.StatusCode;
+                        if (code < 200 || code >= 300) throw new Exception("WebDAV 上传分卷失败 HTTP " + code);
+                    }
                 }
-            }
-            using (var resp = (HttpWebResponse)req.GetResponse())
-            {
-                int code = (int)resp.StatusCode;
-                if (code < 200 || code >= 300) throw new Exception("WebDAV 上传分卷失败 HTTP " + code);
+                catch (OperationCanceledException) { throw; }
+                catch (Exception)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    throw;
+                }
             }
 
             outUrl = targetUrl;
@@ -1485,6 +1496,7 @@ namespace ContextToolbox
                 throw new Exception("无法创建 OneDrive 分块上传会话");
 
             const int chunkSz = 12 * 320 * 1024; // 3.75 MiB（Microsoft Graph 严格要求为 320 KiB 的精确倍数）
+            const int streamSlice = 256 * 1024;
             byte[] buf = new byte[chunkSz];
             long offset = 0;
             GraphDriveItemWithUrlDto finalItem = null;
@@ -1497,19 +1509,59 @@ namespace ContextToolbox
                     int read = total == 0 ? 0 : ReadExact(fs, buf, (int)Math.Min(chunkSz, total - offset));
                     if (total > 0 && read <= 0) break;
 
-                    byte[] slice = buf;
-                    if (read != buf.Length)
+                    byte[] respBytes = null;
+                    for (int attempt = 0; attempt < 3; attempt++)
                     {
-                        slice = new byte[read];
-                        Buffer.BlockCopy(buf, 0, slice, 0, read);
+                        var req = (HttpWebRequest)WebRequest.Create(sess.UploadUrl);
+                        using (TransferControls.Track(req, ct))
+                        try
+                        {
+                            req.Method = "PUT";
+                            req.AllowWriteStreamBuffering = false;
+                            req.Timeout = 120000;
+                            req.ReadWriteTimeout = 120000;
+                            req.ContentType = "application/octet-stream";
+                            req.ContentLength = read;
+                            if (proxy != null) req.Proxy = proxy;
+                            req.Headers["Content-Range"] = total == 0
+                                ? "bytes */0"
+                                : string.Format("bytes {0}-{1}/{2}", offset, offset + read - 1, total);
+
+                            if (read > 0)
+                            {
+                                using (var rs = req.GetRequestStream())
+                                {
+                                    int written = 0;
+                                    while (written < read)
+                                    {
+                                        TransferControls.WaitPause(pauseGate, ct);
+                                        int take = Math.Min(streamSlice, read - written);
+                                        rs.Write(buf, written, take);
+                                        written += take;
+                                        if (onProgress != null) onProgress(offset + written, total);
+                                    }
+                                }
+                            }
+
+                            using (var resp = (HttpWebResponse)req.GetResponse())
+                            using (var sr = resp.GetResponseStream())
+                            {
+                                if (sr != null)
+                                {
+                                    using (var ms = new MemoryStream()) { sr.CopyTo(ms); respBytes = ms.ToArray(); }
+                                }
+                            }
+                            break;
+                        }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            if (attempt >= 2) throw;
+                            TransferControls.SleepCancellable(800 * (attempt + 1), ct, pauseGate);
+                        }
                     }
-                    var hdrs = new Dictionary<string, string>
-                    {
-                        { "Content-Range", total == 0 ? "bytes */0" : string.Format("bytes {0}-{1}/{2}", offset, offset + read - 1, total) },
-                        { "Content-Type", "application/octet-stream" }
-                    };
-                    WebHeaderCollection rh2;
-                    byte[] respBytes = CloudAuthClient.HttpSend(sess.UploadUrl, "PUT", slice, hdrs, proxy, 120000, out rh2);
+
                     offset += read;
                     if (onProgress != null) onProgress(offset, total);
                     if (offset >= total && respBytes != null && respBytes.Length > 0)
@@ -2583,7 +2635,23 @@ namespace ContextToolbox
                 if (ch == "gdrive" && string.IsNullOrEmpty(url) && !string.IsNullOrEmpty(c.FileId))
                     url = "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(c.FileId) + "?alt=media";
                 if (ch == "onedrive" && !string.IsNullOrEmpty(c.FileId))
-                    url = CloudChunkTransferEngine.RefreshOneDriveDownloadUrl(c.FileId, hubCfg);
+                {
+                    var odProf = CloudAccountStore.GetProfile("onedrive");
+                    bool odBound = odProf != null && odProf.IsBound;
+                    if (odBound || string.IsNullOrEmpty(url))
+                    {
+                        try
+                        {
+                            string freshUrl = CloudChunkTransferEngine.RefreshOneDriveDownloadUrl(c.FileId, hubCfg);
+                            if (!string.IsNullOrEmpty(freshUrl)) url = freshUrl;
+                        }
+                        catch (Exception ex)
+                        {
+                            if (string.IsNullOrEmpty(url)) throw;
+                            DiagnosticLog.Warn("CloudInbox.RefreshOneDrive", "刷新 OneDrive 分卷直链失败，回退清单预签名直链：" + c.PartName, ex);
+                        }
+                    }
+                }
 
                 int idx = i;
                 MultiThreadHttpDownloader.DownloadFileEx(url, partPath, c.Size, ch == "onedrive" ? null : bearer, customAuth, hubCfg, threads, ct, (got, ptot) =>
@@ -2637,7 +2705,7 @@ namespace ContextToolbox
 
             DeviceTransferConfig.MarkReceivedAndSave(mf.TransferId);
 
-            if (devCfg.IsDeleteCloudAfterReceive)
+            if (devCfg.IsDeleteCloudAfterReceive && (!string.IsNullOrEmpty(item.RemoteManifestId) || !string.IsNullOrEmpty(item.RemoteFolderId)))
             {
                 try { DeleteCloudTransfer(ch, appCfg, hubCfg, devCfg, item); }
                 catch (Exception ex) { DiagnosticLog.Warn("CloudDeviceInbox.Cleanup", "接收后清理云端副本失败：" + ch + " / " + mf.FileName, ex); }

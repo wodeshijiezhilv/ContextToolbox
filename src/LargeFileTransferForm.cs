@@ -176,18 +176,20 @@ namespace ContextToolbox
             if (_cts != null) { try { _cts.Cancel(); } catch { } }
         }
 
-        void TogglePause(Button btn)
+        void TogglePause(Button btn, Label statusLbl)
         {
             if (btn == null) return;
             if (_pauseGate.IsSet)
             {
                 _pauseGate.Reset();
                 btn.Text = "▶ 继续";
+                if (statusLbl != null) statusLbl.Text = "⏸ 已暂停（点击「▶ 继续」恢复传输，点「中止」立即取消）";
             }
             else
             {
                 _pauseGate.Set();
                 btn.Text = "⏸ 暂停";
+                if (statusLbl != null) statusLbl.Text = "▶ 已恢复传输...";
             }
         }
 
@@ -377,7 +379,7 @@ namespace ContextToolbox
             _btnSendPause = UiTheme.CreateButton("⏸ 暂停", 322, 488, 76, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             _btnSendPause.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             _btnSendPause.Enabled = false;
-            _btnSendPause.Click += (s, e) => TogglePause(_btnSendPause);
+            _btnSendPause.Click += (s, e) => TogglePause(_btnSendPause, _lblSendStatus);
 
             _btnCopyManifest = UiTheme.CreateButton("📋 复制分享文本发给朋友", 522, 488, 214, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             _btnCopyManifest.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
@@ -920,9 +922,33 @@ namespace ContextToolbox
                             ModernDialogType.Success);
                     });
                 }
+                catch (OperationCanceledException)
+                {
+                    try { Directory.Delete(stageDir, true); } catch { }
+                    AppendSendLog("⏹ 已中止发送。");
+                    SafeUi(() =>
+                    {
+                        _btnSendStart.Enabled = true;
+                        _btnSendCancel.Enabled = false;
+                        EndPauseable(_btnSendPause);
+                        _lblSendStatus.Text = "⏹ 已中止发送。";
+                    });
+                }
                 catch (Exception ex)
                 {
                     try { Directory.Delete(stageDir, true); } catch { }
+                    if (ct.IsCancellationRequested)
+                    {
+                        AppendSendLog("⏹ 已中止发送。");
+                        SafeUi(() =>
+                        {
+                            _btnSendStart.Enabled = true;
+                            _btnSendCancel.Enabled = false;
+                            EndPauseable(_btnSendPause);
+                            _lblSendStatus.Text = "⏹ 已中止发送。";
+                        });
+                        return;
+                    }
                     AppendSendLog("❌ 发送失败：" + ex.Message);
                     SafeUi(() =>
                     {
@@ -1051,25 +1077,25 @@ namespace ContextToolbox
                 Text = string.Format("默认收件箱：{0} ｜ 开启后台静默自动下载后，托盘守护每 15 秒自动巡检全部已配置通道并合并落盘。", _devCfg.InboxDir)
             };
 
-            _btnDownloadSelected = UiTheme.CreateButton("⬇ 立即下载并合并选中项", 16, 488, 198, 38, UiTheme.Success, Color.White, true);
+            _btnDownloadSelected = UiTheme.CreateButton("⬇ 下载并合并选中项", 16, 488, 180, 38, UiTheme.Success, Color.White, true);
             _btnDownloadSelected.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             _btnDownloadSelected.Click += OnDownloadSelectedClick;
 
-            _btnDeleteCloudSelected = UiTheme.CreateButton("🗑 删除云端副本", 222, 488, 136, 38, UiTheme.DangerSoft, UiTheme.Danger, false);
+            _btnDeleteCloudSelected = UiTheme.CreateButton("🗑 删除云端副本", 204, 488, 126, 38, UiTheme.DangerSoft, UiTheme.Danger, false);
             _btnDeleteCloudSelected.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             _btnDeleteCloudSelected.Click += OnDeleteCloudSelectedClick;
 
-            _btnRecvCancel = UiTheme.CreateButton("停止", 366, 488, 72, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnRecvCancel = UiTheme.CreateButton("停止", 338, 488, 68, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             _btnRecvCancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             _btnRecvCancel.Enabled = false;
             _btnRecvCancel.Click += (s, e) => CancelRunning();
 
-            _btnRecvPause = UiTheme.CreateButton("⏸ 暂停", 446, 488, 72, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            _btnRecvPause = UiTheme.CreateButton("⏸ 暂停", 414, 488, 72, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             _btnRecvPause.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             _btnRecvPause.Enabled = false;
-            _btnRecvPause.Click += (s, e) => TogglePause(_btnRecvPause);
+            _btnRecvPause.Click += (s, e) => TogglePause(_btnRecvPause, _lblRecvStatus);
 
-            var btnOpenInboxBottom = UiTheme.CreateButton("📂 打开收件箱文件夹", 562, 488, 174, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            var btnOpenInboxBottom = UiTheme.CreateButton("📂 打开收件箱文件夹", 568, 488, 168, 38, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             btnOpenInboxBottom.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             btnOpenInboxBottom.Click += (s, e) => OpenInboxFolder();
 
@@ -1302,8 +1328,29 @@ namespace ContextToolbox
                             ModernDialog.Show(this, "已推入 IDM 队列", "已将分卷推送至 IDM 多线程队列，下载完毕后守护会自动合并。", ModernDialogType.Success);
                     });
                 }
+                catch (OperationCanceledException)
+                {
+                    SafeUi(() =>
+                    {
+                        _btnDownloadSelected.Enabled = true;
+                        _btnRecvCancel.Enabled = false;
+                        EndPauseable(_btnRecvPause);
+                        _lblRecvStatus.Text = "⏹ 已中止接收（已下载的分卷已保留，可稍后继续接收）。";
+                    });
+                }
                 catch (Exception ex)
                 {
+                    if (ct.IsCancellationRequested)
+                    {
+                        SafeUi(() =>
+                        {
+                            _btnDownloadSelected.Enabled = true;
+                            _btnRecvCancel.Enabled = false;
+                            EndPauseable(_btnRecvPause);
+                            _lblRecvStatus.Text = "⏹ 已中止接收（已下载的分卷已保留，可稍后继续接收）。";
+                        });
+                        return;
+                    }
                     SafeUi(() =>
                     {
                         _btnDownloadSelected.Enabled = true;
@@ -1366,7 +1413,7 @@ namespace ContextToolbox
                 using (var ofd = new OpenFileDialog { Title = "选择外部 .tbmanifest.json 清单", Filter = "传输清单 (*.tbmanifest.json)|*.tbmanifest.json|JSON (*.json)|*.json" })
                     if (ofd.ShowDialog(this) == DialogResult.OK) ImportAndReceiveExternalManifestFile(ofd.FileName);
             });
-            menu.Items.Add("📋 从剪贴板导入分享清单 JSON", null, (s2, e2) =>
+            menu.Items.Add("📋 从剪贴板导入分享文本 (CTB-SHARE1) / 清单 JSON", null, (s2, e2) =>
             {
                 try
                 {
@@ -1398,8 +1445,8 @@ namespace ContextToolbox
             var item = new CloudInboxItem
             {
                 Channel = mf.Channel ?? "s3",
-                RemoteManifestId = mf.CloudManifestId,
-                RemoteFolderId = mf.CloudFolderId,
+                RemoteManifestId = null, // 外部分享导入不删除发送方云端副本
+                RemoteFolderId = null,
                 Manifest = mf,
                 IsMine = false,
                 IsForMe = true,

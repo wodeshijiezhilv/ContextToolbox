@@ -258,7 +258,10 @@ namespace ContextToolbox
                 try
                 {
                     WebHeaderCollection rh;
-                    return CloudAuthClient.HttpSend(at.Key, "GET", null, hdrs, at.Value, 20000, out rh);
+                    byte[] data = CloudAuthClient.HttpSend(at.Key, "GET", null, hdrs, at.Value, 20000, out rh);
+                    if (data == null || data.Length == 0)
+                        throw new Exception("返回内容为空（HTTP 200/302 空正文）");
+                    return data;
                 }
                 catch (Exception ex) { last = ex; }
             }
@@ -301,16 +304,25 @@ namespace ContextToolbox
                 try
                 {
                     resp = (HttpWebResponse)req.GetResponse();
+                    int okCode = (int)resp.StatusCode;
+                    if (okCode >= 300 && okCode < 400)
+                    {
+                        // .NET Framework 4.x 下 AllowAutoRedirect=false 收到 302 走正常返回分支而非 WebException
+                        string loc = resp.Headers["Location"];
+                        if (string.IsNullOrEmpty(loc)) throw new Exception("HTTP " + okCode + " 重定向缺少 Location");
+                        curUrl = new Uri(new Uri(curUrl), loc).ToString();
+                        continue;
+                    }
                     long total = resp.ContentLength;
                     string pdir = Path.GetDirectoryName(destPath);
                     if (!string.IsNullOrEmpty(pdir)) Directory.CreateDirectory(pdir);
 
+                    long got = 0;
                     using (var rs = resp.GetResponseStream())
                     using (var fs = File.Create(destPath))
                     {
                         byte[] buf = new byte[65536];
                         int n;
-                        long got = 0;
                         int lastPct = -1;
                         while (rs != null && (n = rs.Read(buf, 0, buf.Length)) > 0)
                         {
@@ -323,6 +335,7 @@ namespace ContextToolbox
                             }
                         }
                     }
+                    if (got <= 0) throw new Exception("下载结果为空文件（0 字节）");
                     return;
                 }
                 catch (WebException wex)
@@ -362,7 +375,7 @@ namespace ContextToolbox
             string cleanTarget = Path.GetFileName(targetFileName).Trim();
             foreach (string rawLine in sumsText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
-                string line = rawLine.Trim();
+                string line = rawLine.Trim().TrimStart('\uFEFF');
                 if (string.IsNullOrEmpty(line) || line.StartsWith("#")) continue;
                 int sp = line.IndexOfAny(new[] { ' ', '\t' });
                 if (sp <= 0) continue;
