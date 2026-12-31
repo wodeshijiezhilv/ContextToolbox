@@ -106,10 +106,12 @@ namespace ContextToolbox
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string srcDir = AppPaths.GetSourceDir();
             candidates.Add(Path.Combine(baseDir, "ffmpeg.exe"));
+            candidates.Add(Path.Combine(baseDir, @"bin\ffmpeg.exe"));
             candidates.Add(Path.Combine(baseDir, @"ffmpeg\ffmpeg.exe"));
             if (!string.IsNullOrEmpty(srcDir))
             {
                 candidates.Add(Path.Combine(srcDir, "ffmpeg.exe"));
+                candidates.Add(Path.Combine(srcDir, @"bin\ffmpeg.exe"));
                 candidates.Add(Path.Combine(srcDir, @"ffmpeg\ffmpeg.exe"));
                 candidates.Add(Path.Combine(srcDir, @"ffmpeg\bin\ffmpeg.exe"));
             }

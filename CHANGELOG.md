@@ -1,8 +1,40 @@
 # 更新日志（CHANGELOG）
 
 > 仓库：https://github.com/wodeshijiezhilv/ContextToolbox  
-> 最新正式版：**[`v1.2.0`](https://github.com/wodeshijiezhilv/ContextToolbox/releases/tag/v1.2.0)**（2026-12-30）  
-> 说明：早期含已知 Bug 的 `v1.1.0`、`v1.1.1` Release 与对应 tag 已按发版策略清理删除。
+> 最新正式版：**[`v1.3.0`](https://github.com/wodeshijiezhilv/ContextToolbox/releases/tag/v1.3.0)**（2026-12-31）  
+> 说明：历史正式版 `v1.2.0`、`v1.1.2` Release 与对应 tag 均完整保留；早期含已知 Bug 的 `v1.1.0`、`v1.1.1` 已按发版策略清理删除。
+
+---
+
+## [v1.3.0] — 2026-12-31（听歌识曲双引擎 + 功能总览可扩展卡片 + F10 智能置顶）
+
+- **Release 资产**：
+  - `ContextToolbox_amd64-Setup.exe`（470,016 B · SHA-256: `9315d6811888be20f14efe48d20e468d7a44a372717f8b2d8dd84f907f70d9ad`）
+  - `ContextToolbox-v1.3.0-win64-bin.zip`（444,604 B · SHA-256: `3aea9b4c59074750210c4cb08b4ad8899252144f5951528cbb5dea5c04697a2a`）
+  - `MusicRecEngine-v0.1.0-win64.zip`（3,341,555 B · SHA-256: `d2f5188c99e4599b938297bd1e4283b7dc902408de1d489fcd69d8bb73076a7b`，可选侧车，含 `MusicRecEngine.exe`、`LICENSE`（GPL-3.0）与 `THIRD_PARTY_NOTICES.txt`）
+  - `SHA256SUMS.txt`
+
+### ✨ 新增功能
+- **听歌识曲双引擎模块（网易云 + Shazam）**：
+  - **纯 C# WASAPI 采集**（[`src/WasapiRecorder.cs`](src/WasapiRecorder.cs)）：免驱动、零 NuGet，默认 **仅系统声卡内录（`loopback_only`，跟随当前播放输出）**；支持下拉切换「自动切换（声卡内录 → 无声切麦克风）」或锁定具体播放/录音设备，实时 RMS 音量条与 16kHz 单声道 16-bit PCM WAV 快照输出。
+  - **纯 Go 单文件双引擎侧车**（[`engines/music_rec/`](engines/music_rec/)）：独立进程运行（无 CGO / WASM / Python 依赖），整合网易云逆向（`NeteaseCloudMusic-Audio-Recognize-Reverse`，GPL-3.0）与 Shazam 逆向（`goshazam`，MIT），本地提取指纹不上传原音频；固定现代 iPhone UA、默认检索 Shazam `en-US` / `US` 全球库、支持直连优先与 ProxyHub 代理兜底自动切换，并清理 `HTTP 429` HTML 报错为可读提示与单会话止损冷却。
+  - **识曲浮窗、文件识曲与历史台账**（[`src/MusicRecService.cs`](src/MusicRecService.cs)、[`src/MusicRecForm.cs`](src/MusicRecForm.cs)）：6s/12s/15s 渐进式识别；双引擎命中时始终显示 `网易云 / Shazam` 结果切换；提供 **复制 / 网易云 / Shazam / 酷狗 / QQ音乐 / YouTube / YT Music / 哔哩哔哩 / 抖音 / Spotify / Apple Music** 共 11 个快捷操作（严格跟随当前选中结果检索）；右键 22 种音视频扩展名（`AppliesTo`）复用 FFmpeg 智能偏移切片（避开片头、支持 `+30s` 重试）；识别记录写入 `toolbox_audit.db`（`music_rec_history`）。
+  - **统一集成**：默认热键 **`Alt + M`**、托盘菜单入口、设置页「🎬 媒体/识曲/网络」分区与搜索索引、资源下载中心 `music_rec` 一键下载与 SHA-256 校验（[`src/ResourceCenterEngine.cs`](src/ResourceCenterEngine.cs)）。
+- **控制中心「功能总览」升级为可扩展滚动卡片网格**（[`src/MainCenterForm.cs`](src/MainCenterForm.cs)）：
+  - 由固定 2×2 四格面板升级为 `AutoScroll` 滚动网格 + `AddOverviewCard(...)` 注册机制，拆分为 **8 张独立模块卡**（新增设备直传、ClipGuard、听歌识曲、代理与资源中心独立卡，识曲卡内联音源下拉框）。
+  - 顶部新增 **分类 / 状态 / 视图** 3 组筛选下拉框、模块搜索框、实时计数与全部/单卡展开折叠。
+
+### 🐛 修复与体验优化
+- **优化 `F10` 唤起逻辑**（[`src/TransferDaemon.cs`](src/TransferDaemon.cs)）：控制中心未打开、最小化或被其他窗口遮挡时统一恢复并强制置顶；**仅在已处于最前台时再按 `F10` 才收起隐藏**。
+- **修复酷狗与 Apple Music 搜索跳转 Bug**（[`src/MusicRecService.cs`](src/MusicRecService.cs)）：
+  - 酷狗改用 `search.js` 实际解析参数 `searchType=song&searchKeyWord=...`（修复旧参数 `searchKey` 导致搜索框填入 `null`）。
+  - Apple Music 补充 `/cn/` 区域前缀（`music.apple.com/cn/search?term=...`），修复 `302` 跳转至 `/cn/new` 丢弃检索词。
+- **FFmpeg 路径探测补充 `bin\ffmpeg.exe`**（[`src/FfmpegCompressor.cs`](src/FfmpegCompressor.cs)），直接复用便携版内置 FFmpeg。
+- **音频设备显示文案去重**：仅真实系统默认硬件带 `(系统默认)` 标注，避免与预设选项「默认」撞词。
+- **识曲徽标支持点击诊断**：引擎限流/异常时徽标变为橙色/红色，点击直接弹出完整报错详情，同时写入 `logs\diag_*.log`。
+
+### ✅ 自动化自测
+- [`tests/SelfTestRunner.cs`](tests/SelfTestRunner.cs) 扩展至 **9 项**（新增 `MusicRec` 配置迁移、双引擎 JSON 解析、智能偏移、全平台 URL 编码与参数、同歌名不同歌手比对、临时 SQLite 历史表往返、WASAPI 设备枚举）。
 
 ---
 

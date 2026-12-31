@@ -635,6 +635,12 @@ namespace ContextToolbox
                         AddSub(toolGrp, "01_hash",        "🔑 计算 MD5 / SHA256 校验码", string.Format("\"{0}\" --hash \"%1\"", exePath), exePath, false);
                         AddSub(toolGrp, "02_proxylaunch", "🌐 走当前代理启动", string.Format("\"{0}\" --proxy-launch \"%1\"", exePath), exePath, false);
                         AddSub(toolGrp, "03_imgobf",      "🖼 图片混淆 / 解混淆…", string.Format("\"{0}\" --img-obf \"%1\"", exePath), exePath, false);
+                        if (settings.EnableMusicRec)
+                        {
+                            string mrKey = toolGrp + @"\shell\04_musicrec";
+                            AddSub(toolGrp, "04_musicrec", "🎵 听歌识曲 / 识别 BGM", string.Format("\"{0}\" --music-rec \"%1\"", exePath), exePath, false);
+                            SetSz(mrKey, "AppliesTo", MusicRecService.BuildAppliesToFilter());
+                        }
                     }
                     else
                     {

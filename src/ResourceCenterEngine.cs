@@ -150,6 +150,22 @@ namespace ContextToolbox
                         "https://github.com/BluePointLilac/ContextMenuManager/releases/download/3.3.3.1/ContextMenuManager.NET.4.0.exe",
                         "https://github.com/BluePointLilac/ContextMenuManager/releases/latest/download/ContextMenuManager.NET.4.0.exe"
                     }
+                },
+                new ResourcePackageItem
+                {
+                    Id = "music_rec",
+                    Name = "听歌识曲双引擎 (MusicRecEngine)",
+                    Version = "0.1.0",
+                    Description = "纯 Go 单文件双引擎侧车（压缩包约 3.2 MB / 解压 7.5 MB）：整合网易云音乐 + Shazam 逆向指纹，无 Python / WASM 依赖",
+                    Filename = "MusicRecEngine-v0.1.0-win64.zip",
+                    Sha256 = "d2f5188c99e4599b938297bd1e4283b7dc902408de1d489fcd69d8bb73076a7b",
+                    EntryExe = "MusicRecEngine.exe",
+                    LaunchArgs = "version",
+                    InstallSubdir = "music_rec",
+                    Urls = new List<string>
+                    {
+                        "https://github.com/wodeshijiezhilv/ContextToolbox/releases/download/v1.3.0/MusicRecEngine-v0.1.0-win64.zip"
+                    }
                 }
             };
         }
@@ -173,6 +189,7 @@ namespace ContextToolbox
             }
             // 自动补充本地工作区或 OneDrive 同步目录中打包好的 SubProbe zip 与 manifest
             TryMergeLocalSubProbeManifest(items);
+            TryMergeLocalMusicRecBinary(items);
 
             if (tryRemoteManifest && cfg != null && cfg.ManifestUrls != null && cfg.ManifestUrls.Count > 0)
             {
@@ -239,6 +256,35 @@ namespace ContextToolbox
                     }
                     MergePackages(catalog, local.Packages);
                     return;
+                }
+            }
+            catch { }
+        }
+
+        static void TryMergeLocalMusicRecBinary(List<ResourcePackageItem> catalog)
+        {
+            try
+            {
+                var mr = catalog.Find(x => string.Equals(x.Id, "music_rec", StringComparison.OrdinalIgnoreCase));
+                if (mr == null) return;
+                var roots = new List<string>();
+                string srcDir = AppPaths.GetSourceDir();
+                if (!string.IsNullOrEmpty(srcDir)) roots.Add(srcDir);
+                foreach (string envVar in new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" })
+                {
+                    string od = Environment.GetEnvironmentVariable(envVar);
+                    if (!string.IsNullOrEmpty(od) && Directory.Exists(od))
+                        roots.Add(Path.Combine(od, "【自制脚本合集】", "右键菜单工具箱"));
+                }
+                foreach (string r in roots)
+                {
+                    string localZip = Path.Combine(r, "dist", "MusicRecEngine-v0.1.0-win64.zip");
+                    if (File.Exists(localZip))
+                    {
+                        if (mr.Urls == null) mr.Urls = new List<string>();
+                        if (!mr.Urls.Contains(localZip)) mr.Urls.Insert(0, localZip);
+                        return;
+                    }
                 }
             }
             catch { }

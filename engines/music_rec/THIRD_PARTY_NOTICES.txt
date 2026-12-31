@@ -1,0 +1,22 @@
+MusicRecEngine - Third-Party Open Source Notices
+==================================================
+
+MusicRecEngine is a standalone helper executable distributed under modules\music_rec\
+and invoked out-of-process by ContextToolbox via CLI/JSON stdout.
+
+It incorporates the following open-source Go libraries:
+
+1. NeteaseCloudMusic-Audio-Recognize-Reverse
+   Repository: https://github.com/XiaoMengXinX/NeteaseCloudMusic-Audio-Recognize-Reverse
+   License:    GNU General Public License v3.0 (GPL-3.0)
+   See LICENSE file in this directory for the full GPL-3.0 text.
+
+2. goshazam
+   Repository: https://github.com/alexgorbatchev/goshazam
+   Copyright (c) 2026 Alex Gorbatchev
+   Copyright (c) 2021 dotX12 (original ShazamIO library)
+   License:    MIT License
+
+Disclaimer:
+Both NetEase Cloud Music and Shazam recognition endpoints used by this helper
+are unofficial interfaces intended solely for personal, non-commercial use.

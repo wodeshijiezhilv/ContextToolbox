@@ -225,6 +225,7 @@ namespace ContextToolbox
         const int ID_UNLOCK = 105;
         const int ID_SHRED = 106;
         const int ID_OPEN_CENTER = 107;
+        const int ID_MUSIC_REC = 108;
 
         [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
         [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hWnd, int id);
@@ -236,6 +237,7 @@ namespace ContextToolbox
         public event Action OnUnlock;
         public event Action OnShred;
         public event Action OnOpenCenter;
+        public event Action OnMusicRec;
 
         public string SummaryStatus { get; private set; }
         public bool RegisteredOk { get; private set; }
@@ -271,6 +273,10 @@ namespace ContextToolbox
                 TryReg(ID_UNLOCK, "一键解锁", s.HkUnlock, okList, failList);
                 TryReg(ID_SHRED, "解锁粉碎", s.HkShred, okList, failList);
             }
+            if (s.EnableMusicRec)
+            {
+                TryReg(ID_MUSIC_REC, "听歌识曲", s.HkMusicRec, okList, failList);
+            }
             TryReg(ID_OPEN_CENTER, "呼出中心", s.HkOpenCenter, okList, failList);
 
             RegisteredOk = (failList.Count == 0 && okList.Count > 0);
@@ -291,7 +297,7 @@ namespace ContextToolbox
         void UnregisterAll()
         {
             if (Handle == IntPtr.Zero) return;
-            foreach (int id in new[] { ID_COPY, ID_CUT, ID_PASTE, ID_UNDO, ID_UNLOCK, ID_SHRED, ID_OPEN_CENTER })
+            foreach (int id in new[] { ID_COPY, ID_CUT, ID_PASTE, ID_UNDO, ID_UNLOCK, ID_SHRED, ID_OPEN_CENTER, ID_MUSIC_REC })
             {
                 try { UnregisterHotKey(Handle, id); } catch { }
             }
@@ -309,6 +315,7 @@ namespace ContextToolbox
                 else if (id == ID_UNLOCK && OnUnlock != null) OnUnlock();
                 else if (id == ID_SHRED && OnShred != null) OnShred();
                 else if (id == ID_OPEN_CENTER && OnOpenCenter != null) OnOpenCenter();
+                else if (id == ID_MUSIC_REC && OnMusicRec != null) OnMusicRec();
             }
             base.WndProc(ref m);
         }

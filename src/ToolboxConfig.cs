@@ -277,6 +277,7 @@ namespace ContextToolbox
             new TopMenuActionDef { Id = "dirlist",      DefaultLabel = "📊 生成目录清单",        Module = "quick",    Args = "--dirlist \"%1\"",               BgArgs = "--dirlist \"%V\"",  OnDirs = true, OnDirBg = true },
             new TopMenuActionDef { Id = "aipack",       DefaultLabel = "📦 项目 AI 打包",        Module = "quick",    Args = "--ai-pack \"%1\"",               BgArgs = "--ai-pack \"%V\"",  OnDirs = true, OnDirBg = true },
             new TopMenuActionDef { Id = "imgobf",       DefaultLabel = "🖼 图片混淆 / 解混淆",   Module = "quick",    Args = "--img-obf \"%1\"",               BgArgs = "--img-obf \"%V\"",  OnFiles = true, OnDirs = true, OnDirBg = true },
+            new TopMenuActionDef { Id = "music_rec",    DefaultLabel = "🎵 听歌识曲 / 识别 BGM", Module = "music_rec", Args = "--music-rec \"%1\"",            BgArgs = "--music-rec-live",  OnFiles = true, OnDirBg = true, OnDesktopBg = true },
             new TopMenuActionDef { Id = "dev_transfer", DefaultLabel = "📦 大文件切片与设备直传", Module = "quick",   Args = "--split-send \"%1\"",            BgArgs = "--receive",         OnFiles = true, OnDirBg = true, OnDesktopBg = true },
             new TopMenuActionDef { Id = "proxy_launch", DefaultLabel = "🌐 走当前代理启动",      Module = "quick",    Args = "--proxy-launch \"%1\"",          OnFiles = true },
             new TopMenuActionDef { Id = "proxy_hub",    DefaultLabel = "🌐 代理与资源中心",      Module = "core",     Args = "--proxy-hub",                    OnDirBg = true, OnDesktopBg = true },
@@ -302,6 +303,7 @@ namespace ContextToolbox
                 case "cloud":    return s.EnableAltare;
                 case "unlocker": return s.EnableUnlocker;
                 case "quick":    return s.EnableQuickTools;
+                case "music_rec": return s.EnableMusicRec;
                 default:         return true;
             }
         }
@@ -314,6 +316,7 @@ namespace ContextToolbox
                 case "cloud":    return "云端分享";
                 case "unlocker": return "Unlocker 解锁";
                 case "quick":    return "快捷工具";
+                case "music_rec": return "听歌识曲";
                 default:         return "核心入口";
             }
         }
@@ -377,6 +380,23 @@ namespace ContextToolbox
         [DataMember(Name = "auto_check_updates", EmitDefaultValue = false)] public bool? AutoCheckUpdates { get; set; }
         [DataMember(Name = "last_update_check_unix", EmitDefaultValue = false)] public long LastUpdateCheckUnix { get; set; }
         [DataMember(Name = "skipped_update_version", EmitDefaultValue = false)] public string SkippedUpdateVersion { get; set; }
+
+        // 听歌识曲（网易云 + Shazam，默认系统声卡内录，其次麦克风）
+        [DataMember(Name = "enable_music_rec", EmitDefaultValue = false)] public bool EnableMusicRec { get; set; }
+        [DataMember(Name = "music_rec_init", EmitDefaultValue = false)] public bool MusicRecInit { get; set; }
+        [DataMember(Name = "music_rec_source_v2_init", EmitDefaultValue = false)] public bool MusicRecSourceV2Init { get; set; }
+        [DataMember(Name = "music_rec_engines", EmitDefaultValue = false)] public string MusicRecEngines { get; set; } // both_parallel | ncm_first | ncm_only | shazam_only
+        [DataMember(Name = "music_rec_source_mode", EmitDefaultValue = false)] public string MusicRecSourceMode { get; set; } // loopback_only | auto | mic_only
+        [DataMember(Name = "music_rec_loopback_device_id", EmitDefaultValue = false)] public string MusicRecLoopbackDeviceId { get; set; }
+        [DataMember(Name = "music_rec_mic_device_id", EmitDefaultValue = false)] public string MusicRecMicDeviceId { get; set; }
+        [DataMember(Name = "music_rec_auto_fallback_mic", EmitDefaultValue = false)] public bool MusicRecAutoFallbackMic { get; set; }
+        [DataMember(Name = "music_rec_silence_fallback_sec", EmitDefaultValue = false)] public double MusicRecSilenceFallbackSec { get; set; }
+        [DataMember(Name = "music_rec_max_sec", EmitDefaultValue = false)] public int MusicRecMaxSec { get; set; }
+        [DataMember(Name = "music_rec_shazam_use_proxy", EmitDefaultValue = false)] public bool MusicRecShazamUseProxy { get; set; }
+        [DataMember(Name = "music_rec_ncm_use_proxy", EmitDefaultValue = false)] public bool MusicRecNcmUseProxy { get; set; }
+        [DataMember(Name = "music_rec_save_history", EmitDefaultValue = false)] public bool MusicRecSaveHistory { get; set; }
+        [DataMember(Name = "hk_music_rec", EmitDefaultValue = false)] public HotkeyBinding HkMusicRec { get; set; }
+        [DataMember(Name = "hk_music_rec_init", EmitDefaultValue = false)] public bool HkMusicRecInit { get; set; }
 
         public void Normalize()
         {
@@ -475,6 +495,32 @@ namespace ContextToolbox
             if (AutoCloseSec <= 0 || AutoCloseSec > 60) AutoCloseSec = 3;
             if (!AutoCheckUpdates.HasValue) AutoCheckUpdates = true;
             if (FfmpegPath != null) FfmpegPath = FfmpegPath.Trim();
+
+            if (!MusicRecInit)
+            {
+                EnableMusicRec = true;
+                MusicRecAutoFallbackMic = true;
+                MusicRecShazamUseProxy = true;
+                MusicRecNcmUseProxy = false;
+                MusicRecSaveHistory = true;
+                MusicRecInit = true;
+            }
+            if (!MusicRecSourceV2Init)
+            {
+                if (string.IsNullOrEmpty(MusicRecSourceMode) || string.Equals(MusicRecSourceMode, "auto", StringComparison.OrdinalIgnoreCase))
+                    MusicRecSourceMode = "loopback_only";
+                MusicRecSourceV2Init = true;
+            }
+            if (string.IsNullOrEmpty(MusicRecEngines)) MusicRecEngines = "both_parallel";
+            if (string.IsNullOrEmpty(MusicRecSourceMode)) MusicRecSourceMode = "loopback_only";
+            if (MusicRecSilenceFallbackSec < 0.8 || MusicRecSilenceFallbackSec > 8.0) MusicRecSilenceFallbackSec = 2.0;
+            if (MusicRecMaxSec < 6 || MusicRecMaxSec > 15) MusicRecMaxSec = 15;
+            if (!HkMusicRecInit)
+            {
+                if (HkMusicRec == null) HkMusicRec = HotkeyBinding.Make(1, (uint)'M'); // 默认 Alt+M 听歌识曲
+                HkMusicRecInit = true;
+            }
+            if (HkMusicRec == null) HkMusicRec = HotkeyBinding.Make(0, 0);
         }
 
         public TopMenuEntry FindTopMenu(string id)
@@ -914,7 +960,25 @@ namespace ContextToolbox
                     FfmpegDefaultEnabled = Settings.FfmpegDefaultEnabled,
                     FfmpegPreset = Settings.FfmpegPreset,
                     AutoClose = Settings.AutoClose,
-                    AutoCloseSec = Settings.AutoCloseSec
+                    AutoCloseSec = Settings.AutoCloseSec,
+                    AutoCheckUpdates = Settings.AutoCheckUpdates,
+                    LastUpdateCheckUnix = Settings.LastUpdateCheckUnix,
+                    SkippedUpdateVersion = Settings.SkippedUpdateVersion,
+                    EnableMusicRec = Settings.EnableMusicRec,
+                    MusicRecInit = Settings.MusicRecInit,
+                    MusicRecSourceV2Init = Settings.MusicRecSourceV2Init,
+                    MusicRecEngines = Settings.MusicRecEngines,
+                    MusicRecSourceMode = Settings.MusicRecSourceMode,
+                    MusicRecLoopbackDeviceId = Settings.MusicRecLoopbackDeviceId,
+                    MusicRecMicDeviceId = Settings.MusicRecMicDeviceId,
+                    MusicRecAutoFallbackMic = Settings.MusicRecAutoFallbackMic,
+                    MusicRecSilenceFallbackSec = Settings.MusicRecSilenceFallbackSec,
+                    MusicRecMaxSec = Settings.MusicRecMaxSec,
+                    MusicRecShazamUseProxy = Settings.MusicRecShazamUseProxy,
+                    MusicRecNcmUseProxy = Settings.MusicRecNcmUseProxy,
+                    MusicRecSaveHistory = Settings.MusicRecSaveHistory,
+                    HkMusicRec = Settings.HkMusicRec != null ? Settings.HkMusicRec.Clone() : HotkeyBinding.Make(0, 0),
+                    HkMusicRecInit = Settings.HkMusicRecInit
                 }
             };
             if (ProviderProfiles != null)

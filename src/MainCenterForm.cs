@@ -35,9 +35,29 @@ namespace ContextToolbox
         TabPage _tabOverview, _tabQueue, _tabCloud, _tabHistory, _tabTools, _tabProxyHub;
         ProxyHubControl _proxyHubCtrl;
 
-        // --- Tab 0: 功能总览
-        Label _lblOvHealth, _lblOvFastCopyDesc, _lblOvCloudDesc, _lblOvUnlockerDesc, _lblOvToolsDesc;
-        CheckBox _chkOvFastCopy, _chkOvLocalFg, _chkOvCloud, _chkOvUnlocker, _chkOvClipGuard, _chkOvQuickTools, _chkOvTopCopyPath;
+        // --- Tab 0: 功能总览（可扩展滚动卡片网格 + 分类/状态/视图筛选 + 单卡折叠）
+        class OverviewCardEntry
+        {
+            public string Id;
+            public string Category; // "transfer" | "cloud" | "security" | "media"
+            public string SearchText;
+            public Panel Card;
+            public Panel Header;
+            public Panel Body;
+            public Label Badge;
+            public Button ToggleBtn;
+            public bool Expanded = true;
+            public Func<bool> IsEnabledFunc;
+        }
+
+        readonly List<OverviewCardEntry> _ovCards = new List<OverviewCardEntry>();
+        Panel _ovScrollHost, _ovCanvas;
+        ComboBox _cboOvCategory, _cboOvState, _cboOvView, _cboOvMusicSrc;
+        TextBox _txtOvSearch;
+        Label _lblOvCount;
+
+        Label _lblOvHealth, _lblOvFastCopyDesc, _lblOvCloudDesc, _lblOvDevTransferDesc, _lblOvUnlockerDesc, _lblOvClipGuardDesc, _lblOvToolsDesc, _lblOvMusicRecDesc, _lblOvProxyHubDesc;
+        CheckBox _chkOvFastCopy, _chkOvLocalFg, _chkOvCloud, _chkOvUnlocker, _chkOvClipGuard, _chkOvQuickTools, _chkOvTopCopyPath, _chkOvMusicRec;
         Button _btnOvCloudMgr, _btnOvHistory, _btnOvCleanLegacy;
         bool _suppressOverviewEvents;
 
@@ -307,14 +327,14 @@ namespace ContextToolbox
         }
 
         // =====================================================================
-        // Tab 0: 🏠 功能总览与模块开关
+        // Tab 0: 🏠 功能总览与模块开关（可扩展多模块滚动卡片 + 分类/状态/视图下拉框 + 单卡折叠）
         // =====================================================================
         void BuildOverviewTab()
         {
             var topBanner = new Panel
             {
                 Location = new Point(8, 8),
-                Size = new Size(986, 62),
+                Size = new Size(986, 58),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 BackColor = UiTheme.CardBg
             };
@@ -323,128 +343,426 @@ namespace ContextToolbox
 
             var lblWelcome = new Label
             {
-                Location = new Point(14, 9),
+                Location = new Point(14, 8),
                 Size = new Size(680, 22),
                 Font = UiTheme.FontBold(10.2F),
                 ForeColor = UiTheme.Primary,
-                Text = "🧰 右键菜单工具箱 — 功能模块总览（按需开启，未启用模块自动隐藏不打扰）"
+                Text = "🧰 右键菜单工具箱 — 功能模块总览（可扩展卡片 · 按需开启 · 未启用自动隐藏）"
             };
             _lblOvHealth = new Label
             {
-                Location = new Point(14, 34),
+                Location = new Point(14, 32),
                 Size = new Size(730, 20),
-                Font = UiTheme.FontRegular(8.4F),
+                Font = UiTheme.FontRegular(8.3F),
                 ForeColor = UiTheme.TextSub,
                 Text = "正在检测后台守护与快捷键状态..."
             };
 
-            var btnRefreshOv = UiTheme.CreateButton("🔄 刷新状态", 760, 16, 102, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            var btnRefreshOv = UiTheme.CreateButton("🔄 刷新状态", 760, 14, 102, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             btnRefreshOv.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnRefreshOv.Click += (s, e) => { _cfg = AppConfig.LoadUnified(); RefreshModuleSummary(); };
 
-            var btnAllSettings = UiTheme.CreateButton("⚙ 详细设置", 870, 16, 102, 30, UiTheme.Primary, Color.White, true);
+            var btnAllSettings = UiTheme.CreateButton("⚙ 详细设置", 870, 14, 102, 30, UiTheme.Primary, Color.White, true);
             btnAllSettings.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnAllSettings.Click += OnOpenSettings;
 
             topBanner.Controls.AddRange(new Control[] { lblWelcome, _lblOvHealth, btnRefreshOv, btnAllSettings });
 
-            var grid = new TableLayoutPanel
+            // 筛选与视图工具条（分类下拉框 / 状态下拉框 / 视图下拉框 / 模块搜索 / 全部展开与收起）
+            var filterBar = new Panel
             {
-                Location = new Point(8, 78),
-                Size = new Size(986, 496),
-                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
-                ColumnCount = 2,
-                RowCount = 2,
-                Margin = new Padding(0),
-                Padding = new Padding(0)
+                Location = new Point(8, 72),
+                Size = new Size(986, 38),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                BackColor = UiTheme.CardBg
             };
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            grid.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
-            grid.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
+            filterBar.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, filterBar.ClientRectangle, UiTheme.CardBorder, 6);
+            filterBar.Resize += (s, e) => filterBar.Invalidate();
 
-            // 卡片 1: FastCopy 本地极速传输
-            var c1 = CreateOverviewCard(0, 0, 5, 5);
-            var h1 = new Label { Location = new Point(16, 14), Size = new Size(440, 24), Font = UiTheme.FontBold(10.5F), ForeColor = UiTheme.Teal, Text = "⚡ 本地极速传输（FastCopy 磁盘引擎）" };
-            _chkOvFastCopy = new CheckBox { Location = new Point(18, 46), Size = new Size(436, 24), Font = UiTheme.FontBold(9F), Text = "开启右键「极速复制到 / 移动到」与历史撤销" };
+            var lblCat = new Label { Location = new Point(10, 9), Size = new Size(38, 20), Text = "分类:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _cboOvCategory = new ComboBox { Location = new Point(48, 7), Size = new Size(124, 24), DropDownStyle = ComboBoxStyle.DropDownList };
+            _cboOvCategory.Items.AddRange(new object[] { "全部模块", "文件与传输", "云端与同步", "系统与安全", "媒体与工具" });
+            _cboOvCategory.SelectedIndex = 0;
+            _cboOvCategory.SelectedIndexChanged += (s, e) => ReflowOverviewCards();
+
+            var lblState = new Label { Location = new Point(182, 9), Size = new Size(38, 20), Text = "状态:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _cboOvState = new ComboBox { Location = new Point(220, 7), Size = new Size(92, 24), DropDownStyle = ComboBoxStyle.DropDownList };
+            _cboOvState.Items.AddRange(new object[] { "全部状态", "已启用", "已关闭" });
+            _cboOvState.SelectedIndex = 0;
+            _cboOvState.SelectedIndexChanged += (s, e) => ReflowOverviewCards();
+
+            var lblView = new Label { Location = new Point(322, 9), Size = new Size(38, 20), Text = "视图:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _cboOvView = new ComboBox { Location = new Point(360, 7), Size = new Size(98, 24), DropDownStyle = ComboBoxStyle.DropDownList };
+            _cboOvView.Items.AddRange(new object[] { "展开卡片", "紧凑折叠" });
+            _cboOvView.SelectedIndex = 0;
+            _cboOvView.SelectedIndexChanged += (s, e) =>
+            {
+                bool compact = (_cboOvView.SelectedIndex == 1);
+                foreach (var item in _ovCards) item.Expanded = !compact;
+                ReflowOverviewCards();
+            };
+
+            _txtOvSearch = new TextBox { Location = new Point(468, 7), Size = new Size(210, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            UiTheme.SetPlaceholder(_txtOvSearch, "筛选模块名、功能或热键…");
+            _txtOvSearch.TextChanged += (s, e) => ReflowOverviewCards();
+
+            var btnExpandAll = UiTheme.CreateButton("展开全部", 688, 6, 76, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnExpandAll.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnExpandAll.Click += (s, e) =>
+            {
+                foreach (var item in _ovCards) item.Expanded = true;
+                if (_cboOvView.SelectedIndex != 0) _cboOvView.SelectedIndex = 0;
+                else ReflowOverviewCards();
+            };
+
+            var btnCollapseAll = UiTheme.CreateButton("收起全部", 770, 6, 76, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnCollapseAll.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnCollapseAll.Click += (s, e) =>
+            {
+                foreach (var item in _ovCards) item.Expanded = false;
+                if (_cboOvView.SelectedIndex != 1) _cboOvView.SelectedIndex = 1;
+                else ReflowOverviewCards();
+            };
+
+            _lblOvCount = new Label
+            {
+                Location = new Point(854, 9), Size = new Size(122, 20),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Font = UiTheme.FontBold(8.4F), ForeColor = UiTheme.Primary,
+                TextAlign = ContentAlignment.MiddleRight, Text = "显示 8 / 8 项"
+            };
+
+            filterBar.Controls.AddRange(new Control[]
+            {
+                lblCat, _cboOvCategory, lblState, _cboOvState, lblView, _cboOvView,
+                _txtOvSearch, btnExpandAll, btnCollapseAll, _lblOvCount
+            });
+
+            // 可滚动动态卡片画布（内层 _ovCanvas 避免 WinForms AutoScrollPosition 偏移重排错位）
+            _ovScrollHost = new Panel
+            {
+                Location = new Point(8, 116),
+                Size = new Size(986, 468),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                BackColor = UiTheme.Bg,
+                AutoScroll = true
+            };
+            _ovCanvas = new Panel
+            {
+                Location = new Point(0, 0),
+                Size = new Size(960, 600),
+                BackColor = UiTheme.Bg
+            };
+            _ovScrollHost.Controls.Add(_ovCanvas);
+            _ovScrollHost.Resize += (s, e) => ReflowOverviewCards();
+
+            _ovCards.Clear();
+
+            // 1) FastCopy 本地极速传输
+            var c1 = AddOverviewCard("fastcopy", "transfer", "⚡ 本地极速传输（FastCopy）", UiTheme.Teal, 152,
+                "fastcopy 本地 极速 复制 移动 撤销 磁盘 进度窗", () => _cfg.Settings.EnableFastCopy);
+            _chkOvFastCopy = new CheckBox { Location = new Point(14, 8), Size = new Size(440, 22), Font = UiTheme.FontBold(8.9F), Text = "开启右键「极速复制到 / 移动到」与撤销树" };
             _chkOvFastCopy.CheckedChanged += OnOverviewModuleChanged;
-            _chkOvLocalFg = new CheckBox { Location = new Point(36, 74), Size = new Size(418, 22), ForeColor = UiTheme.TextMain, Text = "复制 / 移动时弹出独立紧凑进度窗（取消则后台静默）" };
+            _chkOvLocalFg = new CheckBox { Location = new Point(30, 32), Size = new Size(424, 21), ForeColor = UiTheme.TextMain, Text = "复制 / 移动时弹出独立进度窗（取消则后台静默）" };
             _chkOvLocalFg.CheckedChanged += OnOverviewModuleChanged;
-            _lblOvFastCopyDesc = new Label { Location = new Point(18, 104), Size = new Size(440, 74), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Font = UiTheme.FontRegular(8.5F), ForeColor = UiTheme.TextSub };
-            var btnOvCopyNow = UiTheme.CreateButton("⚡ 发起极速复制", 18, 190, 122, 32, UiTheme.TealSoft, UiTheme.Teal, true);
-            btnOvCopyNow.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _lblOvFastCopyDesc = new Label { Location = new Point(14, 57), Size = new Size(440, 50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = UiTheme.FontRegular(8.3F), ForeColor = UiTheme.TextSub };
+            var btnOvCopyNow = UiTheme.CreateButton("⚡ 发起极速复制", 14, 112, 120, 30, UiTheme.TealSoft, UiTheme.Teal, true);
             btnOvCopyNow.Click += OnQuickAddLocalCopy;
-            _btnOvHistory = UiTheme.CreateButton("↩ 历史与撤销", 148, 190, 110, 32, UiTheme.BtnNeutral, UiTheme.TextMain, false);
-            _btnOvHistory.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _btnOvHistory = UiTheme.CreateButton("↩ 历史与撤销", 140, 112, 108, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             _btnOvHistory.Click += (s, e) => { if (_tabs.TabPages.Contains(_tabHistory)) _tabs.SelectedTab = _tabHistory; };
-            _btnOvCleanLegacy = UiTheme.CreateButton("🧹 卸载旧版 FastCopy", 266, 190, 162, 32, UiTheme.WarningSoft, UiTheme.Warning, true);
-            _btnOvCleanLegacy.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _btnOvCleanLegacy = UiTheme.CreateButton("🧹 卸载旧版", 254, 112, 154, 30, UiTheme.WarningSoft, UiTheme.Warning, true);
             _btnOvCleanLegacy.Click += OnCleanLegacyFastCopyClick;
-            c1.Controls.AddRange(new Control[] { h1, _chkOvFastCopy, _chkOvLocalFg, _lblOvFastCopyDesc, btnOvCopyNow, _btnOvHistory, _btnOvCleanLegacy });
+            c1.Body.Controls.AddRange(new Control[] { _chkOvFastCopy, _chkOvLocalFg, _lblOvFastCopyDesc, btnOvCopyNow, _btnOvHistory, _btnOvCleanLegacy });
 
-            // 卡片 2: 通用 S3 云端分享
-            var c2 = CreateOverviewCard(5, 0, 0, 5);
-            var h2 = new Label { Location = new Point(16, 14), Size = new Size(440, 24), Font = UiTheme.FontBold(10.5F), ForeColor = UiTheme.Primary, Text = "☁ 云端对象存储分享（Altare / 甲骨文云 / R2 / S3）" };
-            _chkOvCloud = new CheckBox { Location = new Point(18, 46), Size = new Size(436, 24), Font = UiTheme.FontBold(9F), Text = "开启云端右键上传、队列分享与云端文件管理" };
+            // 2) S3 云端对象存储分享
+            var c2 = AddOverviewCard("cloud_s3", "cloud", "☁ 云端对象存储分享（S3 多云商）", UiTheme.Primary, 152,
+                "s3 altare oracle 甲骨文 r2 cloudflare minio 云端 分享 视频 ffmpeg 短链", () => _cfg.Settings.EnableAltare);
+            _chkOvCloud = new CheckBox { Location = new Point(14, 8), Size = new Size(440, 22), Font = UiTheme.FontBold(8.9F), Text = "开启云端右键上传、队列分享与云端管理" };
             _chkOvCloud.CheckedChanged += OnOverviewModuleChanged;
-            _lblOvCloudDesc = new Label { Location = new Point(18, 78), Size = new Size(440, 100), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Font = UiTheme.FontRegular(8.5F), ForeColor = UiTheme.TextSub };
-            var btnOvCloudCfg = UiTheme.CreateButton("🔑 配置 / 切换云商", 18, 190, 134, 32, UiTheme.PrimarySoft, UiTheme.Primary, true);
-            btnOvCloudCfg.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _lblOvCloudDesc = new Label { Location = new Point(14, 34), Size = new Size(440, 72), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = UiTheme.FontRegular(8.3F), ForeColor = UiTheme.TextSub };
+            var btnOvCloudCfg = UiTheme.CreateButton("🔑 配置 / 切换云商", 14, 112, 134, 30, UiTheme.PrimarySoft, UiTheme.Primary, true);
             btnOvCloudCfg.Click += (s, e) => OpenSettingsAtTab(3);
-            _btnOvCloudMgr = UiTheme.CreateButton("☁ 云端管理", 158, 190, 108, 32, UiTheme.BtnNeutral, UiTheme.TextMain, false);
-            _btnOvCloudMgr.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _btnOvCloudMgr = UiTheme.CreateButton("☁ 云端管理", 154, 112, 108, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             _btnOvCloudMgr.Click += (s, e) => { if (_tabs.TabPages.Contains(_tabCloud)) _tabs.SelectedTab = _tabCloud; };
-            var btnOvDevTransfer = UiTheme.CreateButton("📦 设备直传与收件箱", 272, 190, 152, 32, UiTheme.TealSoft, UiTheme.Teal, true);
-            btnOvDevTransfer.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            btnOvDevTransfer.Click += (s, e) => { using (var f = new LargeFileTransferForm(null, 0)) f.ShowDialog(this); };
-            c2.Controls.AddRange(new Control[] { h2, _chkOvCloud, _lblOvCloudDesc, btnOvCloudCfg, _btnOvCloudMgr, btnOvDevTransfer });
+            c2.Body.Controls.AddRange(new Control[] { _chkOvCloud, _lblOvCloudDesc, btnOvCloudCfg, _btnOvCloudMgr });
 
-            // 卡片 3: Unlocker 文件解锁
-            var c3 = CreateOverviewCard(0, 5, 5, 0);
-            var h3 = new Label { Location = new Point(16, 14), Size = new Size(440, 24), Font = UiTheme.FontBold(10.5F), ForeColor = UiTheme.Danger, Text = "🔓 文件占用检测与解锁（Unlocker · 零驱动）" };
-            _chkOvUnlocker = new CheckBox { Location = new Point(18, 46), Size = new Size(436, 24), Font = UiTheme.FontBold(9F), Text = "开启右键「一键解除占用 / 解锁粉碎 / 解锁面板」" };
+            // 3) 超大文件切片与设备直传
+            var c3 = AddOverviewCard("dev_transfer", "transfer", "📦 超大文件切片与设备直传", UiTheme.Teal, 152,
+                "设备直传 大文件 切片 收件箱 onedrive gdrive webdav s3 ctb-share1 断点续传", () => true);
+            _lblOvDevTransferDesc = new Label { Location = new Point(14, 10), Size = new Size(440, 94), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = UiTheme.FontRegular(8.4F), ForeColor = UiTheme.TextSub };
+            var btnOvDevSend = UiTheme.CreateButton("📦 发送直传 / 切片", 14, 112, 138, 30, UiTheme.TealSoft, UiTheme.Teal, true);
+            btnOvDevSend.Click += (s, e) => { using (var f = new LargeFileTransferForm(null, 0)) f.ShowDialog(this); };
+            var btnOvDevRecv = UiTheme.CreateButton("📥 云端收件箱", 158, 112, 118, 30, UiTheme.SuccessSoft, UiTheme.Success, true);
+            btnOvDevRecv.Click += (s, e) => { using (var f = new LargeFileTransferForm(null, 1)) f.ShowDialog(this); };
+            c3.Body.Controls.AddRange(new Control[] { _lblOvDevTransferDesc, btnOvDevSend, btnOvDevRecv });
+
+            // 4) Unlocker 文件占用解锁
+            var c4 = AddOverviewCard("unlocker", "security", "🔓 文件占用检测与解锁（Unlocker）", UiTheme.Danger, 152,
+                "unlocker 解锁 占用 粉碎 删除 alt+u alt+shift+d restart manager", () => _cfg.Settings.EnableUnlocker);
+            _chkOvUnlocker = new CheckBox { Location = new Point(14, 8), Size = new Size(440, 22), Font = UiTheme.FontBold(8.9F), Text = "开启右键「一键解除占用 / 解锁粉碎 / 面板」" };
             _chkOvUnlocker.CheckedChanged += OnOverviewModuleChanged;
-            _lblOvUnlockerDesc = new Label { Location = new Point(18, 78), Size = new Size(440, 100), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Font = UiTheme.FontRegular(8.5F), ForeColor = UiTheme.TextSub };
-            var btnOvUnlock = UiTheme.CreateButton("🔓 打开解锁面板", 18, 190, 134, 32, UiTheme.DangerSoft, UiTheme.Danger, true);
-            btnOvUnlock.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _lblOvUnlockerDesc = new Label { Location = new Point(14, 34), Size = new Size(440, 72), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = UiTheme.FontRegular(8.3F), ForeColor = UiTheme.TextSub };
+            var btnOvUnlock = UiTheme.CreateButton("🔓 打开解锁面板", 14, 112, 134, 30, UiTheme.DangerSoft, UiTheme.Danger, true);
             btnOvUnlock.Click += (s, e) => { using (var u = new UnlockerForm("")) u.ShowDialog(this); };
-            c3.Controls.AddRange(new Control[] { h3, _chkOvUnlocker, _lblOvUnlockerDesc, btnOvUnlock });
+            c4.Body.Controls.AddRange(new Control[] { _chkOvUnlocker, _lblOvUnlockerDesc, btnOvUnlock });
 
-            // 卡片 4: ClipGuard 剪贴板守护 & 快捷工具
-            var c4 = CreateOverviewCard(5, 5, 0, 0);
-            var h4 = new Label { Location = new Point(16, 14), Size = new Size(440, 24), Font = UiTheme.FontBold(10.5F), ForeColor = UiTheme.Success, Text = "🛡 剪贴板监控（UU断环）& 📋 快捷工具" };
-            _chkOvClipGuard = new CheckBox { Location = new Point(18, 46), Size = new Size(436, 24), Font = UiTheme.FontBold(9F), Text = "启用 ClipGuard 剪贴板异常监控 + 网易 UU 自动断环" };
+            // 5) ClipGuard 剪贴板守护
+            var c5 = AddOverviewCard("clipguard", "security", "🛡 ClipGuard 剪贴板守护（UU断环）", UiTheme.Success, 152,
+                "clipguard 剪贴板 uu 远程 断环 守护 取证 日志 clipprobe", () => _cfg.Settings.EnableClipGuard);
+            _chkOvClipGuard = new CheckBox { Location = new Point(14, 8), Size = new Size(440, 22), Font = UiTheme.FontBold(8.9F), Text = "启用剪贴板异常监控 + 网易 UU 自动断环" };
             _chkOvClipGuard.CheckedChanged += OnOverviewModuleChanged;
-            _chkOvQuickTools = new CheckBox { Location = new Point(18, 74), Size = new Size(436, 22), Font = UiTheme.FontBold(8.8F), Text = "开启「快捷与整理工具」（路径 / 哈希 / 解散 / 归档 / 清单 / AI打包 / 混淆）" };
-            _chkOvQuickTools.CheckedChanged += OnOverviewModuleChanged;
-            _chkOvTopCopyPath = new CheckBox { Location = new Point(18, 100), Size = new Size(436, 22), ForeColor = UiTheme.Primary, Text = "顶层右键紧邻「右键菜单工具箱」单独显示「复制路径」" };
-            _chkOvTopCopyPath.CheckedChanged += OnOverviewModuleChanged;
-            _lblOvToolsDesc = new Label { Location = new Point(18, 128), Size = new Size(440, 52), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Font = UiTheme.FontRegular(8.5F), ForeColor = UiTheme.TextSub };
-            var btnOvProbe = UiTheme.CreateButton("🔍 剪贴板取证", 18, 190, 114, 32, UiTheme.SuccessSoft, UiTheme.Success, true);
-            btnOvProbe.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _lblOvClipGuardDesc = new Label { Location = new Point(14, 34), Size = new Size(440, 72), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = UiTheme.FontRegular(8.3F), ForeColor = UiTheme.TextSub };
+            var btnOvProbe = UiTheme.CreateButton("🔍 剪贴板取证", 14, 112, 116, 30, UiTheme.SuccessSoft, UiTheme.Success, true);
             btnOvProbe.Click += (s, e) => { _tabs.SelectedTab = _tabTools; OnRunClipProbeNow(s, e); };
-            var btnOvTopMenu = UiTheme.CreateButton("📌 自定义外置右键", 140, 190, 138, 32, UiTheme.PrimarySoft, UiTheme.Primary, true);
-            btnOvTopMenu.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            var btnOvCgLog = UiTheme.CreateButton("📄 查看日志", 136, 112, 102, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnOvCgLog.Click += (s, e) => OpenLogInNotepad(AppPaths.ClipGuardLogPath);
+            c5.Body.Controls.AddRange(new Control[] { _chkOvClipGuard, _lblOvClipGuardDesc, btnOvProbe, btnOvCgLog });
+
+            // 6) 快捷与批量整理工具
+            var c6 = AddOverviewCard("quick_tools", "media", "📋 快捷与批量整理工具", UiTheme.Primary, 152,
+                "快捷 路径 哈希 md5 sha256 解散 归档 筛最新 目录清单 ai打包 图片混淆 外置右键", () => _cfg.Settings.EnableQuickTools);
+            _chkOvQuickTools = new CheckBox { Location = new Point(14, 8), Size = new Size(440, 22), Font = UiTheme.FontBold(8.8F), Text = "开启路径/哈希/解散/归档/清单/AI打包/混淆" };
+            _chkOvQuickTools.CheckedChanged += OnOverviewModuleChanged;
+            _chkOvTopCopyPath = new CheckBox { Location = new Point(30, 32), Size = new Size(424, 21), ForeColor = UiTheme.Primary, Text = "顶层右键单独显示「复制路径」" };
+            _chkOvTopCopyPath.CheckedChanged += OnOverviewModuleChanged;
+            _lblOvToolsDesc = new Label { Location = new Point(14, 57), Size = new Size(440, 50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = UiTheme.FontRegular(8.3F), ForeColor = UiTheme.TextSub };
+            var btnOvOpenTools = UiTheme.CreateButton("🛠 打开快捷工具页", 14, 112, 128, 30, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            btnOvOpenTools.Click += (s, e) => { if (_tabs.TabPages.Contains(_tabTools)) _tabs.SelectedTab = _tabTools; };
+            var btnOvTopMenu = UiTheme.CreateButton("📌 外置右键", 148, 112, 100, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             btnOvTopMenu.Click += (s, e) => OpenSettingsAtTab(1);
-            var btnOvHotkeys = UiTheme.CreateButton("⌨ 自定义热键", 286, 190, 116, 32, UiTheme.BtnNeutral, UiTheme.TextMain, false);
-            btnOvHotkeys.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            var btnOvHotkeys = UiTheme.CreateButton("⌨ 热键设置", 254, 112, 100, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             btnOvHotkeys.Click += (s, e) => OpenSettingsAtTab(2);
-            c4.Controls.AddRange(new Control[] { h4, _chkOvClipGuard, _chkOvQuickTools, _chkOvTopCopyPath, _lblOvToolsDesc, btnOvProbe, btnOvTopMenu, btnOvHotkeys });
+            c6.Body.Controls.AddRange(new Control[] { _chkOvQuickTools, _chkOvTopCopyPath, _lblOvToolsDesc, btnOvOpenTools, btnOvTopMenu, btnOvHotkeys });
 
-            grid.Controls.Add(c1, 0, 0);
-            grid.Controls.Add(c2, 1, 0);
-            grid.Controls.Add(c3, 0, 1);
-            grid.Controls.Add(c4, 1, 1);
+            // 7) 听歌识曲（网易云 + Shazam）— 内联音源模式下拉框
+            var c7 = AddOverviewCard("music_rec", "media", "🎵 听歌识曲（网易云 + Shazam）", UiTheme.Teal, 152,
+                "听歌识曲 识曲 网易云 shazam 声卡 内录 麦克风 bgm alt+m 音乐", () => _cfg.Settings.EnableMusicRec);
+            _chkOvMusicRec = new CheckBox { Location = new Point(14, 8), Size = new Size(202, 22), Font = UiTheme.FontBold(8.9F), Text = "启用听歌识曲 (Alt+M)" };
+            _chkOvMusicRec.CheckedChanged += OnOverviewModuleChanged;
+            _cboOvMusicSrc = new ComboBox { Location = new Point(218, 6), Size = new Size(234, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, DropDownStyle = ComboBoxStyle.DropDownList };
+            _cboOvMusicSrc.Items.AddRange(new object[] { "音源: 仅系统声卡内录 (默认)", "音源: 自动 (声卡→麦克风)", "音源: 仅麦克风输入" });
+            _cboOvMusicSrc.SelectedIndexChanged += (s, e) =>
+            {
+                if (_suppressOverviewEvents) return;
+                string[] srcMap = { "loopback_only", "auto", "mic_only" };
+                _cfg.Settings.MusicRecSourceMode = srcMap[Math.Max(0, Math.Min(2, _cboOvMusicSrc.SelectedIndex))];
+                _cfg.Settings.MusicRecSourceV2Init = true;
+                try { _cfg.Settings.Save(); } catch { }
+                RefreshModuleSummary();
+            };
+            _lblOvMusicRecDesc = new Label { Location = new Point(14, 34), Size = new Size(440, 72), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = UiTheme.FontRegular(8.3F), ForeColor = UiTheme.TextSub };
+            var btnOvRecNow = UiTheme.CreateButton("🎵 立即识曲", 14, 112, 106, 30, UiTheme.TealSoft, UiTheme.Teal, true);
+            btnOvRecNow.Click += (s, e) => { using (var f = new MusicRecForm(null)) f.ShowDialog(this); RefreshModuleSummary(); };
+            var btnOvRecHist = UiTheme.CreateButton("📜 识曲历史", 126, 112, 102, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnOvRecHist.Click += (s, e) => { using (var h = new MusicRecHistoryForm()) h.ShowDialog(this); };
+            var btnOvRecCfg = UiTheme.CreateButton("⚙ 识曲设置", 234, 112, 100, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnOvRecCfg.Click += (s, e) => OpenSettingsAtTab(4, false, "听歌识曲");
+            c7.Body.Controls.AddRange(new Control[] { _chkOvMusicRec, _cboOvMusicSrc, _lblOvMusicRecDesc, btnOvRecNow, btnOvRecHist, btnOvRecCfg });
 
-            _tabOverview.Controls.AddRange(new Control[] { topBanner, grid });
+            // 8) 代理伴侣 · 资源下载中心 · 加密云同步
+            var c8 = AddOverviewCard("proxy_hub", "cloud", "🌐 代理伴侣 · 资源中心 · 加密云同步", UiTheme.Purple, 152,
+                "代理 proxy subprobe v2rayn throne sing-box 资源下载 同步 webdav gdrive onedrive 账号", () => true);
+            _lblOvProxyHubDesc = new Label { Location = new Point(14, 10), Size = new Size(440, 94), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = UiTheme.FontRegular(8.4F), ForeColor = UiTheme.TextSub };
+            var btnOvHub = UiTheme.CreateButton("🌐 资源与代理中心", 14, 112, 134, 30, UiTheme.PurpleSoft, UiTheme.Purple, true);
+            btnOvHub.Click += (s, e) => { EnsureProxyHubLoaded(); if (_tabs.TabPages.Contains(_tabProxyHub)) _tabs.SelectedTab = _tabProxyHub; };
+            var btnOvSync = UiTheme.CreateButton("🔑 账号云同步", 154, 112, 114, 30, UiTheme.PrimarySoft, UiTheme.Primary, true);
+            btnOvSync.Click += (s, e) => OpenSettingsAtTab(5);
+            var btnOvCtxMgr = UiTheme.CreateButton("🧹 右键管理", 274, 112, 102, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnOvCtxMgr.Click += (s, e) => { EnsureProxyHubLoaded(); if (_tabs.TabPages.Contains(_tabProxyHub)) _tabs.SelectedTab = _tabProxyHub; };
+            c8.Body.Controls.AddRange(new Control[] { _lblOvProxyHubDesc, btnOvHub, btnOvSync, btnOvCtxMgr });
+
+            _tabOverview.Controls.AddRange(new Control[] { topBanner, filterBar, _ovScrollHost });
         }
 
-        Panel CreateOverviewCard(int ml, int mt, int mr, int mb)
+        OverviewCardEntry AddOverviewCard(string id, string category, string title, Color accent, int bodyHeight, string searchKeywords, Func<bool> isEnabledFunc)
         {
-            var card = new Panel { Size = new Size(480, 238), Dock = DockStyle.Fill, Margin = new Padding(ml, mt, mr, mb), BackColor = UiTheme.CardBg };
+            var entry = new OverviewCardEntry
+            {
+                Id = id,
+                Category = category,
+                SearchText = (title + " " + searchKeywords).ToLowerInvariant(),
+                Expanded = true,
+                IsEnabledFunc = isEnabledFunc
+            };
+
+            var card = new Panel
+            {
+                Size = new Size(468, 42 + bodyHeight),
+                BackColor = UiTheme.CardBg
+            };
             card.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, card.ClientRectangle, UiTheme.CardBorder, 6);
             card.Resize += (s, e) => card.Invalidate();
-            return card;
+
+            var header = new Panel
+            {
+                Location = new Point(0, 0),
+                Size = new Size(468, 42),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                BackColor = Color.Transparent,
+                Cursor = Cursors.Hand
+            };
+            header.Paint += (s, e) =>
+            {
+                if (entry.Expanded)
+                {
+                    using (var pen = new Pen(Color.FromArgb(236, 240, 244)))
+                        e.Graphics.DrawLine(pen, 12, header.Height - 1, header.Width - 12, header.Height - 1);
+                }
+            };
+
+            var lblTitle = new Label
+            {
+                Location = new Point(14, 10),
+                Size = new Size(310, 22),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Font = UiTheme.FontBold(9.6F),
+                ForeColor = accent,
+                Text = title,
+                Cursor = Cursors.Hand
+            };
+
+            var lblBadge = new Label
+            {
+                Location = new Point(332, 10),
+                Size = new Size(92, 22),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Font = UiTheme.FontBold(7.8F),
+                TextAlign = ContentAlignment.MiddleCenter,
+                BackColor = UiTheme.SuccessSoft,
+                ForeColor = UiTheme.Success,
+                Text = "已启用"
+            };
+
+            var btnToggle = UiTheme.CreateButton("▾", 430, 8, 28, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnToggle.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnToggle.Font = UiTheme.FontBold(9.0F);
+
+            Action toggleCard = () =>
+            {
+                entry.Expanded = !entry.Expanded;
+                ReflowOverviewCards();
+            };
+            btnToggle.Click += (s, e) => toggleCard();
+            lblTitle.Click += (s, e) => toggleCard();
+            header.Click += (s, e) => toggleCard();
+
+            header.Controls.AddRange(new Control[] { lblTitle, lblBadge, btnToggle });
+
+            // Body 使用固定 Top/Height（非 Dock=Fill），避免卡片折叠缩高时触发 Anchor=Bottom 按钮位移漂移
+            var body = new Panel
+            {
+                Location = new Point(0, 42),
+                Size = new Size(468, bodyHeight),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                BackColor = Color.Transparent
+            };
+
+            card.Controls.AddRange(new Control[] { header, body });
+            _ovCanvas.Controls.Add(card);
+
+            entry.Card = card;
+            entry.Header = header;
+            entry.Body = body;
+            entry.Badge = lblBadge;
+            entry.ToggleBtn = btnToggle;
+            _ovCards.Add(entry);
+            return entry;
+        }
+
+        void ReflowOverviewCards()
+        {
+            if (_ovScrollHost == null || _ovCanvas == null || _ovCards.Count == 0) return;
+
+            string[] catMap = { "", "transfer", "cloud", "security", "media" };
+            string catFilter = (_cboOvCategory != null && _cboOvCategory.SelectedIndex >= 0 && _cboOvCategory.SelectedIndex < catMap.Length)
+                ? catMap[_cboOvCategory.SelectedIndex] : "";
+            int stateFilter = _cboOvState != null ? _cboOvState.SelectedIndex : 0; // 0=all, 1=enabled, 2=disabled
+            string q = _txtOvSearch != null ? (_txtOvSearch.Text ?? "").Trim().ToLowerInvariant() : "";
+            string[] tokens = string.IsNullOrEmpty(q) ? new string[0] : q.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+
+            var visible = new List<OverviewCardEntry>();
+            foreach (var item in _ovCards)
+            {
+                bool match = true;
+                if (!string.IsNullOrEmpty(catFilter) && !string.Equals(item.Category, catFilter, StringComparison.OrdinalIgnoreCase))
+                    match = false;
+                if (match && stateFilter != 0 && item.IsEnabledFunc != null)
+                {
+                    bool en = item.IsEnabledFunc();
+                    if (stateFilter == 1 && !en) match = false;
+                    else if (stateFilter == 2 && en) match = false;
+                }
+                if (match && tokens.Length > 0)
+                {
+                    foreach (string tk in tokens)
+                    {
+                        if (!item.SearchText.Contains(tk)) { match = false; break; }
+                    }
+                }
+                if (match) visible.Add(item);
+                else item.Card.Visible = false;
+            }
+
+            int scrollW = SystemInformation.VerticalScrollBarWidth + UiTheme.ScalePx(this, 6);
+            int pad = UiTheme.ScalePx(this, 4);
+            int gap = UiTheme.ScalePx(this, 10);
+            int availW = Math.Max(320, _ovScrollHost.ClientSize.Width - scrollW - pad * 2);
+            int cols = availW >= UiTheme.ScalePx(this, 660) ? 2 : 1;
+            int colW = cols == 2 ? (availW - gap) / 2 : availW;
+
+            _ovCanvas.SuspendLayout();
+            try
+            {
+                int y = pad;
+                for (int i = 0; i < visible.Count; i += cols)
+                {
+                    int rowH = 0;
+                    int end = Math.Min(visible.Count, i + cols);
+                    for (int j = i; j < end; j++)
+                    {
+                        var it = visible[j];
+                        int h = it.Header.Height + (it.Expanded ? it.Body.Height : 0);
+                        if (h > rowH) rowH = h;
+                    }
+
+                    for (int j = i; j < end; j++)
+                    {
+                        var it = visible[j];
+                        int colIdx = j - i;
+                        int x = pad + colIdx * (colW + gap);
+                        it.Body.Visible = it.Expanded;
+                        it.ToggleBtn.Text = it.Expanded ? "▾" : "▸";
+                        it.Card.Location = new Point(x, y);
+                        it.Card.Size = new Size(colW, rowH);
+                        it.Header.Invalidate();
+                        it.Card.Visible = true;
+                        it.Card.Invalidate();
+                    }
+                    y += rowH + gap;
+                }
+
+                int canvasH = Math.Max(_ovScrollHost.ClientSize.Height - 2, y + pad);
+                _ovCanvas.Size = new Size(availW + pad * 2, canvasH);
+            }
+            finally
+            {
+                _ovCanvas.ResumeLayout(true);
+            }
+
+            if (_lblOvCount != null)
+                _lblOvCount.Text = string.Format("显示 {0} / {1} 项", visible.Count, _ovCards.Count);
+        }
+
+        void SetOverviewBadge(string cardId, string text, Color bg, Color fg)
+        {
+            foreach (var it in _ovCards)
+            {
+                if (!string.Equals(it.Id, cardId, StringComparison.OrdinalIgnoreCase)) continue;
+                it.Badge.Text = text;
+                it.Badge.BackColor = bg;
+                it.Badge.ForeColor = fg;
+                return;
+            }
         }
 
         void OnOverviewModuleChanged(object sender, EventArgs e)
@@ -458,6 +776,11 @@ namespace ContextToolbox
             _cfg.EnableTopCopyPath = _chkOvTopCopyPath.Checked;
             _cfg.Settings.EnableClipGuard = _chkOvClipGuard.Checked;
             _cfg.Settings.ClipGuardInit = true;
+            if (_chkOvMusicRec != null)
+            {
+                _cfg.Settings.EnableMusicRec = _chkOvMusicRec.Checked;
+                _cfg.Settings.MusicRecInit = true;
+            }
 
             try
             {
@@ -1018,7 +1341,19 @@ namespace ContextToolbox
                 using (var f = new LargeFileTransferForm(File.Exists(t) ? t : null, 1)) f.ShowDialog(this);
             };
 
-            cardUnlock.Controls.AddRange(new Control[] { lblUH, lblUS, _txtToolTarget, btnPickF, btnPickD, btnOpenUnlocker, btnHashNow, btnCopyPathNow, btnSplitTransfer, btnRecvTransfer });
+            var btnMusicRec = UiTheme.CreateButton("🎵 听歌识曲", 686, 102, 134, 28, UiTheme.TealSoft, UiTheme.Teal, true);
+            btnMusicRec.Click += (s, e) =>
+            {
+                string t = (_txtToolTarget.Text ?? "").Trim().Trim('"');
+                string media = (File.Exists(t) && MusicRecService.IsMediaExtension(t)) ? t : null;
+                using (var f = new MusicRecForm(media)) f.ShowDialog(this);
+            };
+
+            var btnMusicRecHist = UiTheme.CreateButton("📜 识曲历史", 826, 102, 124, 28, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnMusicRecHist.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnMusicRecHist.Click += (s, e) => { using (var h = new MusicRecHistoryForm()) h.ShowDialog(this); };
+
+            cardUnlock.Controls.AddRange(new Control[] { lblUH, lblUS, _txtToolTarget, btnPickF, btnPickD, btnOpenUnlocker, btnHashNow, btnCopyPathNow, btnSplitTransfer, btnRecvTransfer, btnMusicRec, btnMusicRecHist });
 
             // 批量整理与专项实用工具快捷卡（合入 DIY右键菜单 6 大实用工具）
             var cardBatch = new Panel
@@ -2072,6 +2407,13 @@ namespace ContextToolbox
                     _chkOvClipGuard.Checked = s.EnableClipGuard;
                     _chkOvQuickTools.Checked = s.EnableQuickTools;
                     _chkOvTopCopyPath.Checked = _cfg.EnableTopCopyPath;
+                    if (_chkOvMusicRec != null) _chkOvMusicRec.Checked = s.EnableMusicRec;
+                    if (_cboOvMusicSrc != null)
+                    {
+                        string ms = (s.MusicRecSourceMode ?? "loopback_only").ToLowerInvariant();
+                        _cboOvMusicSrc.SelectedIndex = ms == "auto" ? 1 : (ms == "mic_only" ? 2 : 0);
+                        _cboOvMusicSrc.Enabled = s.EnableMusicRec;
+                    }
                     _btnOvCloudMgr.Enabled = s.EnableAltare;
                     _btnOvHistory.Enabled = s.EnableFastCopy;
                     bool legacyExists = LegacyFastCopyCleaner.IsInstalled();
@@ -2091,39 +2433,64 @@ namespace ContextToolbox
                         ? (CloudAuthClient.GetProviderLabel(syncCh) + "✔")
                         : (CloudAuthClient.GetProviderLabel(syncCh) + "未绑");
                 }
+                string mrExe = MusicRecService.FindEngineExe();
+                bool mrReady = !string.IsNullOrEmpty(mrExe);
+                var proxyNow = ProxyLauncherEngine.DetectActiveProxy(hubSync);
+                var installedMap = ResourceCenterEngine.LoadInstalledMap();
 
                 _lblOvHealth.Text = string.Format(
-                    "托盘：{0} | ClipGuard：{1} | 热键：{2}/{3}/{4} | 云存储：{5} | 云同步：{6}",
-                    daemonRunning ? "●运行中" : "○未启动",
-                    cgRunning ? "●监控中" : "○未启动",
-                    s.HkCopy.Display(), s.HkCut.Display(), s.HkPaste.Display(),
+                    "托盘：{0} | ClipGuard：{1} | 识曲：{2} | 云存储：{3} | 云同步：{4} | 代理：{5}",
+                    daemonRunning ? "●运行" : "○未启",
+                    cgRunning ? "●监控" : "○未启",
+                    s.EnableMusicRec ? (mrReady ? "●就绪" : "⚠缺引擎") : "关",
                     s.EnableAltare ? (_cfg.HasCloudCredentials() ? (_cfg.ProviderShortName + "就绪") : (_cfg.ProviderShortName + "待配")) : "关",
-                    syncSummary);
+                    syncSummary,
+                    proxyNow.Found ? proxyNow.Port.ToString() : "直连");
 
                 _lblOvFastCopyDesc.Text = string.Format(
-                    "• 当前模式：{0}\r\n" +
-                    "• 全局热键：复制 {1} / 剪切 {2} / 粘贴 {3}\r\n" +
-                    "• 特性：多线程磁盘 IO、SSD/HDD 自适应与安全撤销日志。",
-                    _cfg.LocalUseFgWindow ? "触发后弹出独立紧凑进度窗" : "直接入后台本地泳道静默排队",
+                    "• 模式：{0}  |  热键：{1} / {2} / {3}\r\n" +
+                    "• 多线程磁盘 IO、SSD/HDD 自适应与 SQLite 撤销树。",
+                    _cfg.LocalUseFgWindow ? "独立进度窗" : "后台静默泳道",
                     s.HkCopy.Display(), s.HkCut.Display(), s.HkPaste.Display());
 
                 _lblOvCloudDesc.Text = s.EnableAltare
                     ? string.Format(
-                        "• 当前服务商：{0}（{1}）\r\n" +
-                        "• 凭证状态：{2}\r\n" +
-                        "• FFmpeg：{3}  |  短链模式：{4}\r\n" +
-                        "支持 Altare U3、甲骨文云（Oracle Cloud）、Cloudflare R2、AWS S3 与 MinIO。",
-                        _cfg.ProviderShortName, _cfg.CloudPathStyle ? "Path-Style" : "Virtual-Hosted",
-                        _cfg.HasCloudCredentials() ? ("已连接桶 " + _cfg.Bucket) : "尚未填写密钥（点击下方按钮配置）",
-                        string.IsNullOrEmpty(ff) ? "未检测到（可直传）" : Path.GetFileName(ff),
-                        _cfg.ShortLinkMode)
-                    : "已关闭云端分享功能：\r\n• 右键菜单不再显示云端上传选项；\r\n• 控制中心自动隐藏云端页签，不再提示密钥配置。\r\n如后续使用甲骨文云、R2 或 Altare，可随时在此重新勾选开启。";
+                        "• 服务商：{0}（{1}）  |  短链：{2}\r\n" +
+                        "• 凭证：{3}  |  FFmpeg：{4}\r\n" +
+                        "支持 Altare / 甲骨文云 / Cloudflare R2 / AWS S3 / MinIO。",
+                        _cfg.ProviderShortName, _cfg.CloudPathStyle ? "Path-Style" : "Virtual-Hosted", _cfg.ShortLinkMode,
+                        _cfg.HasCloudCredentials() ? ("桶 " + _cfg.Bucket) : "尚未填写密钥",
+                        string.IsNullOrEmpty(ff) ? "未检测" : Path.GetFileName(ff))
+                    : "已关闭云端分享：\r\n• 右键菜单与控制中心自动隐藏云端页签。\r\n如后续需要，可随时勾选上方开关恢复。";
+
+                var devCfg = DeviceTransferConfig.Load();
+                var readyCh = CloudDeviceInboxEngine.ListReadyCloudChannels(_cfg);
+                if (_lblOvDevTransferDesc != null)
+                {
+                    _lblOvDevTransferDesc.Text = string.Format(
+                        "• 本机设备名：{0}\r\n" +
+                        "• 就绪直传通道：{1}\r\n" +
+                        "• 自动静默接收：{2}  |  收件箱：{3}",
+                        string.IsNullOrEmpty(devCfg.DeviceName) ? Environment.MachineName : devCfg.DeviceName,
+                        readyCh.Count > 0 ? string.Join(" / ", readyCh.ToArray()) : "未绑定（仍可本地切片 / CTB-SHARE1 分享）",
+                        devCfg.IsAutoReceiveEnabled ? "开启" : "关闭",
+                        FormatUtil.Ellipsis(devCfg.InboxDir ?? "", 34));
+                }
 
                 _lblOvUnlockerDesc.Text = string.Format(
-                    "• 基于 Windows 官方 Restart Manager（rstrtmgr.dll），无需内核驱动。\r\n" +
-                    "• 快捷键：一键解锁 {0} / 解锁并粉碎 {1}\r\n" +
-                    "• 自动识别系统关键进程并默认取消勾选以防误杀，支持管理员重检。",
+                    "• 基于 Windows Restart Manager（rstrtmgr.dll），零驱动。\r\n" +
+                    "• 热键：一键解锁 {0}  /  解锁粉碎 {1}\r\n" +
+                    "• 自动标记系统关键进程防误杀，支持管理员重检。",
                     s.HkUnlock.Display(), s.HkShred.Display());
+
+                if (_lblOvClipGuardDesc != null)
+                {
+                    _lblOvClipGuardDesc.Text = string.Format(
+                        "• 状态：{0}\r\n" +
+                        "• 事件驱动监控剪贴板编码乱码与富文本异常，\r\n" +
+                        "  自动识别并断开网易 UU 远程双连回环覆盖。",
+                        cgRunning ? "● 后台运行中（已启 UU 自动断环）" : (s.EnableClipGuard ? "已启用，等待守护拉起" : "已关闭"));
+                }
 
                 var pinnedNames = new List<string>();
                 if (s.TopMenuItems != null)
@@ -2137,23 +2504,74 @@ namespace ContextToolbox
                     }
                 }
                 string pinnedText = pinnedNames.Count > 0 ? string.Join("、", pinnedNames.ToArray()) : "无";
-
                 _lblOvToolsDesc.Text = string.Format(
-                    "• ClipGuard：{0}  |  外置右键（{1} 项）：{2}",
-                    cgRunning ? "● 监控中（事件驱动）" : (s.EnableClipGuard ? "已启用" : "已关闭"),
-                    pinnedNames.Count, FormatUtil.Ellipsis(pinnedText, 44));
+                    "• 含路径 / 哈希 / 解散 / 归档 / 筛最新 / 目录清单 / AI打包 / 混淆\r\n" +
+                    "• 外置一级右键（{0} 项）：{1}",
+                    pinnedNames.Count, FormatUtil.Ellipsis(pinnedText, 40));
+
+                if (_lblOvMusicRecDesc != null)
+                {
+                    string engLabel = s.MusicRecEngines == "ncm_first" ? "网易云优先" :
+                        (s.MusicRecEngines == "ncm_only" ? "仅网易云" :
+                        (s.MusicRecEngines == "shazam_only" ? "仅 Shazam" : "双引擎并发"));
+                    _lblOvMusicRecDesc.Text = string.Format(
+                        "• 侧车引擎：{0}  |  热键：{1}\r\n" +
+                        "• 策略：{2}  |  无声 {3:F1}s 自动回退麦克风\r\n" +
+                        "• 代理：网易云({4}) · Shazam({5})",
+                        mrReady ? "MusicRecEngine.exe 已就绪" : "⚠ 尚未安装，前往资源中心下载",
+                        s.HkMusicRec != null ? s.HkMusicRec.Display() : "未设",
+                        engLabel, s.MusicRecSilenceFallbackSec > 0 ? s.MusicRecSilenceFallbackSec : 2.0,
+                        s.MusicRecNcmUseProxy ? "代理" : "直连",
+                        s.MusicRecShazamUseProxy ? "直连优先/代理兜底" : "仅直连");
+                }
+
+                if (_lblOvProxyHubDesc != null)
+                {
+                    _lblOvProxyHubDesc.Text = string.Format(
+                        "• 当前探测代理：{0}\r\n" +
+                        "• 已装可选组件：{1} 个（含 SubProbe / MusicRec 等）\r\n" +
+                        "• 加密云同步渠道：{2}\r\n" +
+                        "支持一键走代理启动任意 EXE、SHA256 资源下载与跨机同步。",
+                        proxyNow.Found ? proxyNow.DisplayText : "未检出本地代理（可启动 V2rayN / Throne）",
+                        installedMap.Count,
+                        syncSummary);
+                }
+
+                // 刷新每张卡片顶部状态徽标
+                SetOverviewBadge("fastcopy", s.EnableFastCopy ? "已启用" : "已关闭", s.EnableFastCopy ? UiTheme.SuccessSoft : UiTheme.BtnNeutral, s.EnableFastCopy ? UiTheme.Success : UiTheme.TextSub);
+                SetOverviewBadge("cloud_s3", s.EnableAltare ? (_cfg.HasCloudCredentials() ? "已就绪" : "待配置") : "已关闭",
+                    s.EnableAltare ? (_cfg.HasCloudCredentials() ? UiTheme.SuccessSoft : UiTheme.WarningSoft) : UiTheme.BtnNeutral,
+                    s.EnableAltare ? (_cfg.HasCloudCredentials() ? UiTheme.Success : UiTheme.Warning) : UiTheme.TextSub);
+                SetOverviewBadge("dev_transfer", readyCh.Count > 0 ? (readyCh.Count + " 通道") : "本地可用",
+                    readyCh.Count > 0 ? UiTheme.SuccessSoft : UiTheme.PrimarySoft,
+                    readyCh.Count > 0 ? UiTheme.Success : UiTheme.Primary);
+                SetOverviewBadge("unlocker", s.EnableUnlocker ? "已启用" : "已关闭", s.EnableUnlocker ? UiTheme.SuccessSoft : UiTheme.BtnNeutral, s.EnableUnlocker ? UiTheme.Success : UiTheme.TextSub);
+                SetOverviewBadge("clipguard", cgRunning ? "监控中" : (s.EnableClipGuard ? "已启用" : "已关闭"),
+                    cgRunning ? UiTheme.SuccessSoft : (s.EnableClipGuard ? UiTheme.WarningSoft : UiTheme.BtnNeutral),
+                    cgRunning ? UiTheme.Success : (s.EnableClipGuard ? UiTheme.Warning : UiTheme.TextSub));
+                SetOverviewBadge("quick_tools", s.EnableQuickTools ? "已启用" : "已关闭", s.EnableQuickTools ? UiTheme.SuccessSoft : UiTheme.BtnNeutral, s.EnableQuickTools ? UiTheme.Success : UiTheme.TextSub);
+                SetOverviewBadge("music_rec", s.EnableMusicRec ? (mrReady ? "已就绪" : "缺引擎") : "已关闭",
+                    s.EnableMusicRec ? (mrReady ? UiTheme.SuccessSoft : UiTheme.WarningSoft) : UiTheme.BtnNeutral,
+                    s.EnableMusicRec ? (mrReady ? UiTheme.Success : UiTheme.Warning) : UiTheme.TextSub);
+                SetOverviewBadge("proxy_hub", proxyNow.Found ? "代理在线" : "直连",
+                    proxyNow.Found ? UiTheme.SuccessSoft : UiTheme.PrimarySoft,
+                    proxyNow.Found ? UiTheme.Success : UiTheme.Primary);
+
+                ReflowOverviewCards();
             }
 
             _lblModuleSummary.Text = string.Format(
-                "• 快捷键（{0}）：复制 {1} / 剪切 {2} / 粘贴 {3} | 一键解锁 {4} / 解锁粉碎 {5}\r\n" +
-                "• FastCopy & Unlocker ：FastCopy({6} · {7}) · Unlocker({8}) · 快捷工具({9})\r\n" +
-                "• 云端存储 & FFmpeg   ：{10} · 桶 {11}（{12}）· FFmpeg：{13}\r\n" +
-                "• 剪贴板守护 & 日志   ：ClipGuard({14}) · 日志目录 {15}",
+                "• 快捷键（{0}）：复制 {1} / 剪切 {2} / 粘贴 {3} | 一键解锁 {4} / 解锁粉碎 {5} | 识曲 {6}\r\n" +
+                "• FastCopy & Unlocker ：FastCopy({7} · {8}) · Unlocker({9}) · 快捷工具({10}) · 听歌识曲({11})\r\n" +
+                "• 云端存储 & FFmpeg   ：{12} · 桶 {13}（{14}）· FFmpeg：{15}\r\n" +
+                "• 剪贴板守护 & 日志   ：ClipGuard({16}) · 日志目录 {17}",
                 s.EnableFastCopyHotkeys ? "已开启" : "已关闭",
                 s.HkCopy.Display(), s.HkCut.Display(), s.HkPaste.Display(),
                 s.HkUnlock.Display(), s.HkShred.Display(),
+                s.HkMusicRec != null ? s.HkMusicRec.Display() : "未设",
                 s.EnableFastCopy ? "开" : "关", _cfg.LocalUseFgWindow ? "独立进度窗" : "后台队列",
                 s.EnableUnlocker ? "开" : "关", s.EnableQuickTools ? "开" : "关",
+                s.EnableMusicRec ? (string.IsNullOrEmpty(MusicRecService.FindEngineExe()) ? "缺引擎" : "就绪") : "关",
                 s.EnableAltare ? _cfg.ProviderShortName : "已关闭",
                 _cfg.HasCloudCredentials() ? _cfg.Bucket : "未配置", _cfg.ShortLinkMode,
                 string.IsNullOrEmpty(ff) ? "未检测到" : Path.GetFileName(ff),

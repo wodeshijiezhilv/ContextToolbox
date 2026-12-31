@@ -76,6 +76,9 @@ namespace ContextToolbox
                 else if (!endOfFlags && low == "--dirlist") mode = "dirlist";
                 else if (!endOfFlags && low == "--ai-pack") mode = "ai-pack";
                 else if (!endOfFlags && low == "--img-obf") mode = "img-obf";
+                else if (!endOfFlags && low == "--music-rec") mode = "music-rec";
+                else if (!endOfFlags && low == "--music-rec-live") mode = "music-rec-live";
+                else if (!endOfFlags && low == "--music-rec-history") mode = "music-rec-history";
                 else if (!endOfFlags && low == "--split-send") mode = "split-send";
                 else if (!endOfFlags && low == "--receive") mode = "receive";
                 else if (!endOfFlags && low == "--proxy-launch") mode = "proxy-launch";
@@ -245,6 +248,21 @@ namespace ContextToolbox
             if (mode == "img-obf")
             {
                 Application.Run(new ImageObfuscatorForm(targets));
+                return;
+            }
+            if (mode == "music-rec")
+            {
+                Application.Run(new MusicRecForm(targets.Count > 0 ? targets[0] : null));
+                return;
+            }
+            if (mode == "music-rec-live")
+            {
+                Application.Run(new MusicRecForm(null));
+                return;
+            }
+            if (mode == "music-rec-history")
+            {
+                Application.Run(new MusicRecHistoryForm());
                 return;
             }
             if (mode == "split-send")

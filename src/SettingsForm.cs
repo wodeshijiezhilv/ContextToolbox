@@ -260,6 +260,16 @@ namespace ContextToolbox
         ComboBox _cboParallel;
         CheckBox _chkAutoUpdate;
 
+        // Tab 4: 🎵 听歌识曲（网易云 + Shazam）
+        CheckBox _chkMusicRecEnable;
+        ComboBox _cboMusicRecEngines;
+        ComboBox _cboMusicRecSource;
+        NumericUpDown _numMusicRecSilence;
+        NumericUpDown _numMusicRecMaxSec;
+        CheckBox _chkMusicRecShazamProxy;
+        CheckBox _chkMusicRecNcmProxy;
+        CheckBox _chkMusicRecSaveHistory;
+
         TabControl _tabs;
         TextBox _txtSearch;
         ListBox _lstSearchResults;
@@ -351,6 +361,7 @@ namespace ContextToolbox
             _hkDraft["undo"]   = s.HkUndo != null ? s.HkUndo.Clone() : HotkeyBinding.Make(0, 0);
             _hkDraft["unlock"] = s.HkUnlock != null ? s.HkUnlock.Clone() : HotkeyBinding.Make(1, (uint)'U');
             _hkDraft["shred"]  = s.HkShred != null ? s.HkShred.Clone() : HotkeyBinding.Make(5, (uint)'D');
+            _hkDraft["music_rec"] = s.HkMusicRec != null ? s.HkMusicRec.Clone() : HotkeyBinding.Make(1, (uint)'M');
         }
 
         void InitializeUi()
@@ -413,7 +424,7 @@ namespace ContextToolbox
             var tabTopMenu     = new TabPage(" 📌 外置右键 ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabSize, AutoScroll = true, AutoScrollMargin = new Size(0, 12) };
             var tabHotkeys     = new TabPage(" ⌨ 快捷键 ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabSize, AutoScroll = true, AutoScrollMargin = new Size(0, 12) };
             var tabCloud       = new TabPage(" ☁ 云分享 (S3) ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabSize, AutoScroll = true, AutoScrollMargin = new Size(0, 12) };
-            var tabFfNet       = new TabPage(" 🎬 FFmpeg/网络 ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabSize, AutoScroll = true, AutoScrollMargin = new Size(0, 12) };
+            var tabFfNet       = new TabPage(" 🎬 媒体/识曲/网络 ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabSize, AutoScroll = true, AutoScrollMargin = new Size(0, 12) };
             var tabAccountSync = new TabPage(" 🔑 配置同步与账号 ") { BackColor = UiTheme.Bg, Padding = new Padding(8), Size = tabSize, AutoScroll = true, AutoScrollMargin = new Size(0, 12) };
 
             _lblFooterMsg = new Label
@@ -515,6 +526,7 @@ namespace ContextToolbox
             if (_hkBoxes.ContainsKey("undo")) RegisterSearch("⌨ 撤销上次复制/移动热键", "undo 撤销 热键 快捷键", 2, _hkBoxes["undo"]);
             if (_hkBoxes.ContainsKey("unlock")) RegisterSearch("⌨ 一键解除占用热键 (Alt+U)", "alt+u 解锁 占用 热键 unlock", 2, _hkBoxes["unlock"]);
             if (_hkBoxes.ContainsKey("shred")) RegisterSearch("⌨ 一键解锁并粉碎热键 (Alt+Shift+D)", "alt+shift+d 粉碎 删除 解锁 热键 shred", 2, _hkBoxes["shred"]);
+            if (_hkBoxes.ContainsKey("music_rec")) RegisterSearch("⌨ 听歌识曲全局热键 (Alt+M)", "alt+m 听歌识曲 网易云 shazam 热键 快捷键", 2, _hkBoxes["music_rec"]);
             RegisterSearch("⌨ 智能接管资源管理器原生 Ctrl+C/X/V/Z/Y", "ctrl+c ctrl+x ctrl+v ctrl+z ctrl+y 接管 资源管理器 钩子", 2, _chkExplorerCtrlTakeover);
 
             RegisterSearch("☁ 云分享 S3 服务商预设（Altare / 甲骨文 / R2 / AWS / MinIO）", "s3 altare r2 cloudflare oracle 甲骨文 minio 分享 服务商", 3, _cboProvider);
@@ -534,6 +546,8 @@ namespace ContextToolbox
             RegisterSearch("🌐 S3 强制直连绕过系统代理", "代理 proxy 直连 绕过 系统代理", 4, _chkBypassProxy);
             RegisterSearch("🌐 S3 分片并发上传线程数", "线程 并发 限速 上传速度 parallel", 4, _cboParallel);
             RegisterSearch("🔄 GitHub 软件版本与每日自动检查更新", "更新 版本 github 自动更新 升级 check update", 4, _chkAutoUpdate);
+            RegisterSearch("🎵 听歌识曲模块开关与音源策略（网易云 + Shazam）", "听歌识曲 识曲 网易云 shazam 声卡 麦克风 内录 bgm music", 4, _chkMusicRecEnable);
+            RegisterSearch("🎵 听歌识曲引擎策略与代理分流", "听歌识曲 引擎 并发 代理 shazam 网易云", 4, _cboMusicRecEngines);
 
             if (_cloudSync != null)
             {
@@ -963,14 +977,14 @@ namespace ContextToolbox
 
         void BuildHotkeysTab(TabPage tab)
         {
-            var card = new Panel { Location = new Point(8, 8), Size = new Size(714, 380), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = UiTheme.CardBg };
+            var card = new Panel { Location = new Point(8, 8), Size = new Size(714, 412), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = UiTheme.CardBg };
             card.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, card.ClientRectangle, UiTheme.CardBorder, 6);
             card.Resize += (s, e) => card.Invalidate();
 
             var lblH = new Label { Location = new Point(14, 10), Size = new Size(680, 20), Font = UiTheme.FontBold(9.5F), ForeColor = UiTheme.Primary, Text = "⌨ 全局快捷键配置（支持 F1~F12 单键如 F10，或 Ctrl / Alt / Shift 组合键）" };
             card.Controls.Add(lblH);
 
-            string[] keys   = { "open_center", "copy", "cut", "paste", "undo", "unlock", "shred" };
+            string[] keys   = { "open_center", "copy", "cut", "paste", "undo", "unlock", "shred", "music_rec" };
             string[] labels = {
                 "🧰 一键打开工具箱控制中心:",
                 "⚡ 极速复制（记录选中项）:",
@@ -978,14 +992,15 @@ namespace ContextToolbox
                 "⚡ 极速粘贴（入本地泳道）:",
                 "↩ 撤销上次复制 / 移动:",
                 "🔓 一键解除占用（静默直通）:",
-                "💥 一键解锁并粉碎（带确认）:"
+                "💥 一键解锁并粉碎（带确认）:",
+                "🎵 听歌识曲（声卡/麦克风）:"
             };
 
             for (int i = 0; i < keys.Length; i++)
             {
                 int y = 38 + i * 34;
                 string k = keys[i];
-                Color col = i == 0 ? UiTheme.Primary : (i >= 5 ? UiTheme.Danger : UiTheme.TextMain);
+                Color col = i == 0 ? UiTheme.Primary : (i == 5 || i == 6 ? UiTheme.Danger : (i == 7 ? UiTheme.Teal : UiTheme.TextMain));
                 var lbl = new Label { Location = new Point(16, y + 3), Size = new Size(210, 20), Text = labels[i], ForeColor = col, Font = (i == 0 ? UiTheme.FontBold(8.8F) : UiTheme.FontRegular(8.8F)) };
                 var tb = new TextBox { Location = new Point(232, y), Size = new Size(364, 23), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, ReadOnly = true, Tag = k, Text = _hkDraft[k].Display(), BackColor = Color.FromArgb(249, 250, 252) };
                 tb.GotFocus += (s, e) => { ((TextBox)s).Text = "请按下 F1~F12 或组合键…"; };
@@ -1002,7 +1017,7 @@ namespace ContextToolbox
 
             _chkExplorerCtrlTakeover = new CheckBox
             {
-                Location = new Point(16, 282),
+                Location = new Point(16, 316),
                 Size = new Size(680, 22),
                 Font = UiTheme.FontBold(8.6F),
                 ForeColor = UiTheme.Teal,
@@ -1010,7 +1025,7 @@ namespace ContextToolbox
                 Text = "⚡ 智能接管资源管理器原生 Ctrl+C/X/V/Z/Y（仅文件列表生效，重命名/其他软件 100% 放行）"
             };
 
-            var btnReset = UiTheme.CreateButton("恢复默认快捷键", 16, 316, 138, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            var btnReset = UiTheme.CreateButton("恢复默认快捷键", 16, 348, 138, 30, UiTheme.BtnNeutral, UiTheme.TextMain, false);
             btnReset.Click += (s, e) =>
             {
                 _hkDraft["open_center"] = HotkeyBinding.Make(0, 121); // F10
@@ -1020,12 +1035,13 @@ namespace ContextToolbox
                 _hkDraft["undo"]   = HotkeyBinding.Make(0, 0);
                 _hkDraft["unlock"] = HotkeyBinding.Make(1, (uint)'U');
                 _hkDraft["shred"]  = HotkeyBinding.Make(5, (uint)'D');
+                _hkDraft["music_rec"] = HotkeyBinding.Make(1, (uint)'M');
                 foreach (var kv in _hkBoxes) kv.Value.Text = _hkDraft[kv.Key].Display();
             };
 
             var lblTip = new Label
             {
-                Location = new Point(166, 314),
+                Location = new Point(166, 346),
                 Size = new Size(530, 42),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 Font = UiTheme.FontRegular(8.0F),
@@ -1354,7 +1370,92 @@ namespace ContextToolbox
                 Checked = !_editing.Settings.AutoCheckUpdates.HasValue || _editing.Settings.AutoCheckUpdates.Value
             };
             cardUpd.Controls.AddRange(new Control[] { lblUH, btnCheckNow, _chkAutoUpdate });
-            tab.Controls.AddRange(new Control[] { cardFf, cardNet, cardUpd });
+
+            var cardMr = new Panel { Location = new Point(8, 416), Size = new Size(714, 186), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = UiTheme.CardBg };
+            cardMr.Paint += (s, e) => UiTheme.DrawRoundedBorder(e.Graphics, cardMr.ClientRectangle, UiTheme.CardBorder, 6);
+            cardMr.Resize += (s, e) => cardMr.Invalidate();
+
+            string mrExe = MusicRecService.FindEngineExe();
+            var lblMrH = new Label
+            {
+                Location = new Point(14, 10), Size = new Size(510, 22),
+                Font = UiTheme.FontBold(9.8F), ForeColor = UiTheme.Teal,
+                Text = "🎵 听歌识曲（网易云 + Shazam · 侧车引擎" + (string.IsNullOrEmpty(mrExe) ? "未安装）" : "已就绪）")
+            };
+            var btnMrHist = UiTheme.CreateButton("📜 识曲历史", 572, 8, 126, 26, UiTheme.BtnNeutral, UiTheme.TextMain, false);
+            btnMrHist.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnMrHist.Click += (s, e) => { using (var h = new MusicRecHistoryForm()) h.ShowDialog(this); };
+
+            _chkMusicRecEnable = new CheckBox
+            {
+                Location = new Point(16, 38), Size = new Size(340, 22),
+                Text = "启用听歌识曲功能（音视频右键 / 托盘 / 热键）",
+                Checked = _editing.Settings.EnableMusicRec
+            };
+            _chkMusicRecSaveHistory = new CheckBox
+            {
+                Location = new Point(368, 38), Size = new Size(320, 22),
+                Text = "自动保存识别历史至 toolbox_audit.db",
+                Checked = _editing.Settings.MusicRecSaveHistory
+            };
+
+            var lblMrEng = new Label { Location = new Point(16, 70), Size = new Size(74, 22), Text = "引擎策略:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _cboMusicRecEngines = new ComboBox { Location = new Point(92, 68), Size = new Size(256, 24), DropDownStyle = ComboBoxStyle.DropDownList };
+            _cboMusicRecEngines.Items.AddRange(new object[] { "双引擎并发（推荐）", "网易云优先，未中再补 Shazam", "仅网易云音乐", "仅 Shazam" });
+            string curEng = (_editing.Settings.MusicRecEngines ?? "both_parallel").ToLowerInvariant();
+            _cboMusicRecEngines.SelectedIndex = curEng == "ncm_first" ? 1 : (curEng == "ncm_only" ? 2 : (curEng == "shazam_only" ? 3 : 0));
+
+            var lblMrSrc = new Label { Location = new Point(368, 70), Size = new Size(74, 22), Text = "默认音源:", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _cboMusicRecSource = new ComboBox { Location = new Point(444, 68), Size = new Size(254, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, DropDownStyle = ComboBoxStyle.DropDownList };
+            _cboMusicRecSource.Items.AddRange(new object[] { "仅系统声卡内录（默认 · 推荐）", "自动（声卡内录 → 无声回退麦克风）", "仅麦克风输入" });
+            string curSrc = (_editing.Settings.MusicRecSourceMode ?? "loopback_only").ToLowerInvariant();
+            _cboMusicRecSource.SelectedIndex = curSrc == "auto" ? 1 : (curSrc == "mic_only" ? 2 : 0);
+
+            var lblSil = new Label { Location = new Point(16, 104), Size = new Size(126, 22), Text = "无声回退阈值 (秒):", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _numMusicRecSilence = new NumericUpDown
+            {
+                Location = new Point(144, 102), Size = new Size(72, 24),
+                DecimalPlaces = 1, Increment = 0.5M, Minimum = 0.8M, Maximum = 8.0M,
+                Value = Math.Max(0.8M, Math.Min(8.0M, (decimal)(_editing.Settings.MusicRecSilenceFallbackSec > 0 ? _editing.Settings.MusicRecSilenceFallbackSec : 2.0)))
+            };
+
+            var lblMax = new Label { Location = new Point(242, 104), Size = new Size(118, 22), Text = "最大录制时长 (秒):", ForeColor = UiTheme.TextSub, TextAlign = ContentAlignment.MiddleLeft };
+            _numMusicRecMaxSec = new NumericUpDown
+            {
+                Location = new Point(362, 102), Size = new Size(72, 24),
+                Minimum = 6, Maximum = 15,
+                Value = Math.Max(6, Math.Min(15, _editing.Settings.MusicRecMaxSec > 0 ? _editing.Settings.MusicRecMaxSec : 15))
+            };
+
+            _chkMusicRecShazamProxy = new CheckBox
+            {
+                Location = new Point(16, 136), Size = new Size(340, 22),
+                Text = "Shazam 允许 ProxyHub 代理兜底（直连优先）",
+                Checked = _editing.Settings.MusicRecShazamUseProxy
+            };
+            _chkMusicRecNcmProxy = new CheckBox
+            {
+                Location = new Point(368, 136), Size = new Size(320, 22),
+                Text = "网易云也走代理（通常建议直连不勾选）",
+                Checked = _editing.Settings.MusicRecNcmUseProxy
+            };
+
+            var lblMrTip = new Label
+            {
+                Location = new Point(16, 162), Size = new Size(680, 18),
+                Font = UiTheme.FontRegular(7.9F), ForeColor = UiTheme.TextSub,
+                Text = "提示：仅在本地生成指纹上传，不保留原录音；网易云/Shazam 为非官方社区接口，仅供个人学习自用。"
+            };
+
+            cardMr.Controls.AddRange(new Control[]
+            {
+                lblMrH, btnMrHist, _chkMusicRecEnable, _chkMusicRecSaveHistory,
+                lblMrEng, _cboMusicRecEngines, lblMrSrc, _cboMusicRecSource,
+                lblSil, _numMusicRecSilence, lblMax, _numMusicRecMaxSec,
+                _chkMusicRecShazamProxy, _chkMusicRecNcmProxy, lblMrTip
+            });
+
+            tab.Controls.AddRange(new Control[] { cardFf, cardNet, cardUpd, cardMr });
         }
 
         void AddRow(Panel parent, string label, int y, out TextBox txt, string val)
@@ -1416,6 +1517,8 @@ namespace ContextToolbox
             cfg.Settings.HkShred  = _hkDraft["shred"].Clone();
             cfg.Settings.HkOpenCenter = _hkDraft["open_center"].Clone();
             cfg.Settings.HkOpenCenterInit = true;
+            cfg.Settings.HkMusicRec = _hkDraft["music_rec"].Clone();
+            cfg.Settings.HkMusicRecInit = true;
             cfg.DaemonAutoCopy = _chkDaemonAutoCopy.Checked;
 
             StashActiveProfileFromUi();
@@ -1444,6 +1547,22 @@ namespace ContextToolbox
             cfg.BypassSystemProxy = _chkBypassProxy.Checked;
             cfg.ParallelParts = parMap[Math.Max(0, Math.Min(2, _cboParallel.SelectedIndex))];
             if (_chkAutoUpdate != null) cfg.Settings.AutoCheckUpdates = _chkAutoUpdate.Checked;
+            if (_chkMusicRecEnable != null)
+            {
+                string[] mrEngMap = { "both_parallel", "ncm_first", "ncm_only", "shazam_only" };
+                string[] mrSrcMap = { "loopback_only", "auto", "mic_only" };
+                cfg.Settings.EnableMusicRec = _chkMusicRecEnable.Checked;
+                cfg.Settings.MusicRecInit = true;
+                cfg.Settings.MusicRecSourceV2Init = true;
+                cfg.Settings.MusicRecEngines = mrEngMap[Math.Max(0, Math.Min(3, _cboMusicRecEngines.SelectedIndex))];
+                cfg.Settings.MusicRecSourceMode = mrSrcMap[Math.Max(0, Math.Min(2, _cboMusicRecSource.SelectedIndex))];
+                cfg.Settings.MusicRecAutoFallbackMic = true;
+                cfg.Settings.MusicRecSilenceFallbackSec = (double)_numMusicRecSilence.Value;
+                cfg.Settings.MusicRecMaxSec = (int)_numMusicRecMaxSec.Value;
+                cfg.Settings.MusicRecShazamUseProxy = _chkMusicRecShazamProxy.Checked;
+                cfg.Settings.MusicRecNcmUseProxy = _chkMusicRecNcmProxy.Checked;
+                cfg.Settings.MusicRecSaveHistory = _chkMusicRecSaveHistory.Checked;
+            }
             cfg.Normalize();
             return cfg;
         }
@@ -1658,6 +1777,19 @@ namespace ContextToolbox
             _chkFfmpegDefault.Checked = _editing.FfmpegDefaultEnabled;
             _chkBypassProxy.Checked = _editing.BypassSystemProxy;
             if (_chkAutoUpdate != null) _chkAutoUpdate.Checked = !_editing.Settings.AutoCheckUpdates.HasValue || _editing.Settings.AutoCheckUpdates.Value;
+            if (_chkMusicRecEnable != null)
+            {
+                _chkMusicRecEnable.Checked = _editing.Settings.EnableMusicRec;
+                _chkMusicRecSaveHistory.Checked = _editing.Settings.MusicRecSaveHistory;
+                _chkMusicRecShazamProxy.Checked = _editing.Settings.MusicRecShazamUseProxy;
+                _chkMusicRecNcmProxy.Checked = _editing.Settings.MusicRecNcmUseProxy;
+                string mrEng = (_editing.Settings.MusicRecEngines ?? "both_parallel").ToLowerInvariant();
+                _cboMusicRecEngines.SelectedIndex = mrEng == "ncm_first" ? 1 : (mrEng == "ncm_only" ? 2 : (mrEng == "shazam_only" ? 3 : 0));
+                string mrSrc = (_editing.Settings.MusicRecSourceMode ?? "loopback_only").ToLowerInvariant();
+                _cboMusicRecSource.SelectedIndex = mrSrc == "auto" ? 1 : (mrSrc == "mic_only" ? 2 : 0);
+                _numMusicRecSilence.Value = Math.Max(0.8M, Math.Min(8.0M, (decimal)(_editing.Settings.MusicRecSilenceFallbackSec > 0 ? _editing.Settings.MusicRecSilenceFallbackSec : 2.0)));
+                _numMusicRecMaxSec.Value = Math.Max(6, Math.Min(15, _editing.Settings.MusicRecMaxSec > 0 ? _editing.Settings.MusicRecMaxSec : 15));
+            }
             _lblProviderTip.Text = CloudProviders.Presets[proIdx].Tip + "\n密钥保存：" + AppPaths.GetPreferredSecretPath();
             _lblFooterMsg.ForeColor = UiTheme.Success;
             _lblFooterMsg.Text = "✔ 已从云端加密备份恢复全部配置与密钥，并刷新本设置窗口。";

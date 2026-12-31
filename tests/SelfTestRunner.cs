@@ -388,6 +388,96 @@ namespace ContextToolbox.SelfTests
             }
         }
 
+        static void TestMusicRecDefaultsParsingUrlsAndHistory()
+        {
+            // 1) Normalize 默认迁移校验
+            var s = new ToolboxSettings();
+            s.Normalize();
+            AssertTrue(s.EnableMusicRec, "EnableMusicRec must default to true");
+            AssertEqual("both_parallel", s.MusicRecEngines, "MusicRecEngines default mismatch");
+            AssertEqual("loopback_only", s.MusicRecSourceMode, "MusicRecSourceMode default mismatch");
+            AssertTrue(s.MusicRecAutoFallbackMic, "MusicRecAutoFallbackMic must default to true");
+            AssertTrue(s.MusicRecShazamUseProxy && !s.MusicRecNcmUseProxy, "Default proxy routing mismatch");
+            AssertTrue(s.HkMusicRec != null && s.HkMusicRec.Assigned && s.HkMusicRec.Vk == (uint)'M' && s.HkMusicRec.Mod == 1, "Default music_rec hotkey must be Alt+M");
+
+            // 2) JSON 解析（双引擎命中 / 差异对比 / no_match）
+            string dualJson = "{\"ok\":true,\"elapsed_ms\":1320,\"audio_sec\":12.0,\"engines\":{" +
+                              "\"netease\":{\"status\":\"matched\",\"duration_ms\":620,\"error\":\"\",\"track\":{\"id\":\"186016\",\"title\":\"晴天\",\"artist\":\"周杰伦\",\"album\":\"叶惠美\",\"cover_url\":\"https://example.com/c.jpg\",\"duration_ms\":269000,\"offset_ms\":30120,\"score\":0.95,\"url\":\"https://music.163.com/#/song?id=186016\"}}," +
+                              "\"shazam\":{\"status\":\"matched\",\"duration_ms\":1310,\"error\":\"\",\"track\":{\"id\":\"40651234\",\"title\":\"Sunny Day\",\"artist\":\"Jay Chou\",\"album\":\"Ye Hui Mei\",\"cover_url\":\"\",\"duration_ms\":0,\"offset_ms\":30100,\"score\":0,\"url\":\"https://www.shazam.com/track/40651234\"}}}}";
+            var parsed = MusicRecService.ParseResponseJson(dualJson);
+            AssertTrue(parsed != null && parsed.Ok && parsed.HasAnyMatch, "Parsed dual match must succeed");
+            AssertEqual("晴天", parsed.GetEngine("netease").Track.Title, "NetEase track title mismatch");
+            AssertEqual("Jay Chou", parsed.GetEngine("shazam").Track.Artist, "Shazam track artist mismatch");
+            AssertTrue(!MusicRecService.AreTracksProbablySame(parsed.GetEngine("netease").Track, parsed.GetEngine("shazam").Track), "Different language titles should expose toggle");
+            AssertEqual("周杰伦 - 晴天", MusicRecService.FormatTrackCopyText(parsed.GetEngine("netease").Track), "Copy text format mismatch");
+
+            string missJson = "{\"ok\":true,\"elapsed_ms\":400,\"audio_sec\":6.0,\"engines\":{\"netease\":{\"status\":\"no_match\",\"duration_ms\":250,\"error\":\"\"},\"shazam\":{\"status\":\"timeout\",\"duration_ms\":400,\"error\":\"deadline exceeded\"}}}";
+            var miss = MusicRecService.ParseResponseJson(missJson);
+            AssertTrue(miss != null && miss.Ok && !miss.HasAnyMatch, "no_match response must report HasAnyMatch=false");
+
+            // 3) 智能偏移与 URL 编码
+            var offShort = MusicRecService.ComputeSmartOffsets(15);
+            AssertTrue(offShort.Count == 1 && Math.Abs(offShort[0]) < 0.01, "Short audio offset must start at 0");
+            var offLong = MusicRecService.ComputeSmartOffsets(240);
+            AssertTrue(offLong.Count == 2 && Math.Abs(offLong[0] - 30.0) < 0.1 && Math.Abs(offLong[1] - 108.0) < 0.1, "Long audio smart offsets mismatch");
+            AssertTrue(MusicRecService.BuildKugouSearchUrl("周杰伦", "晴天").StartsWith("https://www.kugou.com/yy/html/search.html#searchType=song&searchKeyWord=", StringComparison.Ordinal)
+                && MusicRecService.BuildKugouSearchUrl("周杰伦", "晴天").Contains("%E5%91%A8%E6%9D%B0%E4%BC%A6"), "Kugou URL must use searchKeyWord and percent-encode Chinese");
+            AssertTrue(MusicRecService.BuildQQMusicSearchUrl("周杰伦", "晴天").Contains("%E6%99%B4%E5%A4%A9"), "QQMusic URL must percent-encode Chinese");
+            AssertTrue(MusicRecService.BuildYouTubeSearchUrl("陈洁丽", "猪猪侠").StartsWith("https://www.youtube.com/results?search_query=", StringComparison.Ordinal), "YouTube URL mismatch");
+            AssertTrue(MusicRecService.BuildYouTubeMusicSearchUrl("陈洁丽", "猪猪侠").StartsWith("https://music.youtube.com/search?q=", StringComparison.Ordinal), "YouTube Music URL mismatch");
+            AssertTrue(MusicRecService.BuildBilibiliSearchUrl("陈洁丽", "猪猪侠").StartsWith("https://search.bilibili.com/all?keyword=", StringComparison.Ordinal), "Bilibili URL mismatch");
+            AssertTrue(MusicRecService.BuildDouyinSearchUrl("陈洁丽", "猪猪侠").StartsWith("https://www.douyin.com/search/", StringComparison.Ordinal)
+                && MusicRecService.BuildDouyinSearchUrl("陈洁丽", "猪猪侠").Contains("?type=general"), "Douyin URL mismatch");
+            AssertTrue(MusicRecService.BuildSpotifySearchUrl("陈洁丽", "猪猪侠").StartsWith("https://open.spotify.com/search/", StringComparison.Ordinal), "Spotify URL mismatch");
+            AssertTrue(MusicRecService.BuildAppleMusicSearchUrl("陈洁丽", "猪猪侠").StartsWith("https://music.apple.com/cn/search?term=", StringComparison.Ordinal), "Apple Music URL must include /cn/ region prefix");
+            AssertTrue(!MusicRecService.AreTracksProbablySame(
+                new MusicRecTrackDto { Title = "猪猪侠", Artist = "陈洁丽" },
+                new MusicRecTrackDto { Title = "猪猪侠", Artist = "Lily Chen" }),
+                "Same title with different artist must not compare equal");
+            AssertTrue(MusicRecService.AreTracksProbablySame(
+                new MusicRecTrackDto { Title = "猪猪侠", Artist = "陈洁丽" },
+                new MusicRecTrackDto { Title = "猪猪侠", Artist = "陈洁丽" }),
+                "Same title and artist must compare equal");
+            AssertTrue(MusicRecService.BuildAppliesToFilter().Contains("System.FileExtension:.mp3") && MusicRecService.BuildAppliesToFilter().Contains("System.FileExtension:.mp4"), "AppliesTo filter missing media extensions");
+
+            // 4) SQLite 历史表独立临时库往返校验
+            string tmpDb = Path.Combine(Path.GetTempPath(), "ctb_musicrec_test_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".db");
+            MusicRecHistoryStore.DbPathOverrideForTest = tmpDb;
+            try
+            {
+                MusicRecHistoryStore.Insert(new MusicRecHistoryRecord
+                {
+                    CreatedUtc = DateTime.UtcNow.ToString("o"),
+                    SourceType = "loopback",
+                    SourceLabel = "扬声器 (Realtek)",
+                    ClipOffsetMs = 30120,
+                    MatchedEngines = "netease,shazam",
+                    Title = "晴天",
+                    Artist = "周杰伦",
+                    Album = "叶惠美",
+                    NcmId = "186016",
+                    NcmUrl = "https://music.163.com/#/song?id=186016",
+                    ElapsedMs = 1320
+                });
+                var rows = MusicRecHistoryStore.QueryRecent("晴天", 10);
+                AssertTrue(rows.Count == 1 && rows[0].Artist == "周杰伦" && rows[0].SourceType == "loopback", "History SQLite roundtrip mismatch");
+                MusicRecHistoryStore.DeleteById(rows[0].Id);
+                AssertTrue(MusicRecHistoryStore.QueryRecent("", 10).Count == 0, "History delete failed");
+            }
+            finally
+            {
+                MusicRecHistoryStore.DbPathOverrideForTest = null;
+                foreach (string suf in new[] { "", "-wal", "-shm" })
+                {
+                    try { if (File.Exists(tmpDb + suf)) File.Delete(tmpDb + suf); } catch { }
+                }
+            }
+
+            // 5) WASAPI 枚举在任何环境不应抛异常
+            var devs = WasapiRecorder.EnumerateDevices();
+            AssertTrue(devs != null, "EnumerateDevices must return non-null list");
+        }
+
         public static int Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
@@ -400,6 +490,7 @@ namespace ContextToolbox.SelfTests
             RunTest("HttpSend 302 跨源重定向跟随 + Authorization 头剥离 (OneDrive /content)", TestHttpSend302RedirectAndAuthStrip);
             RunTest("TransferShareText CTB-SHARE1 往返 + PauseGate 阻塞/快速取消", TestShareTextAndPauseGate);
             RunTest("AutoUpdateEngine 302 下载跟随 + SHA256SUMS BOM/星号解析", TestAutoUpdateRedirectAndShaParsing);
+            RunTest("MusicRec 默认配置 / JSON解析 / 智能偏移 / URL编码 / SQLite历史 / WASAPI枚举", TestMusicRecDefaultsParsingUrlsAndHistory);
 
             Console.WriteLine("");
             Console.WriteLine("自测结果：通过 {0} 项，失败 {1} 项。", _passed, _failed);

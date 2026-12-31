@@ -293,6 +293,7 @@ namespace ContextToolbox
             _hotkeys.OnUnlock += ExecuteExplorerQuickUnlock;
             _hotkeys.OnShred += ExecuteExplorerQuickShred;
             _hotkeys.OnOpenCenter += ToggleControlCenter;
+            _hotkeys.OnMusicRec += () => LaunchSelf("--music-rec-live");
             _hotkeys.Apply(_cfg.Settings);
 
             // 统一托盘菜单（完整保留 Fastcopy 监控、断环与日志系统）
@@ -304,6 +305,7 @@ namespace ContextToolbox
             var miDevInbox = new ToolStripMenuItem("📥 云端收件箱（自动接收）", null, (s, e) => LaunchSelf("--receive"));
             var miCloud = new ToolStripMenuItem("☁ 云端对象存储管理", null, (s, e) => LaunchSelf("--cloud"));
             var miUnlock = new ToolStripMenuItem("🔓 文件占用解锁面板…", null, (s, e) => LaunchSelf("--unlock"));
+            var miMusicRec = new ToolStripMenuItem("🎵 听歌识曲（声卡/麦克风）", null, (s, e) => LaunchSelf("--music-rec-live"));
             var miUndo = new ToolStripMenuItem("↩ 撤销当前树节点 (Alt+Z / Ctrl+Z)", null, (s, e) => LaunchSelf("--undo"));
             var miRedo = new ToolStripMenuItem("↪ 重做下一节点 (Ctrl+Y)", null, (s, e) => LaunchSelf("--redo"));
             var miUndoTree = new ToolStripMenuItem("🌳 撤销树时间线与历史面板", null, (s, e) => LaunchSelf("--history"));
@@ -340,6 +342,7 @@ namespace ContextToolbox
                 _miQueue,
                 miCloud,
                 miUnlock,
+                miMusicRec,
                 miUndo,
                 miRedo,
                 miUndoTree,
@@ -587,6 +590,9 @@ namespace ContextToolbox
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
         DateTime _lastCenterToggleUtc = DateTime.MinValue;
@@ -619,14 +625,26 @@ namespace ContextToolbox
                 if (found.Count > 0)
                 {
                     _centerLaunchingUntilUtc = DateTime.MinValue;
-                    if (found.Count == 1 && IsIconic(found[0]))
+                    IntPtr target = found[0];
+                    IntPtr fg = GetForegroundWindow();
+                    bool isMin = IsIconic(target);
+
+                    // 仅当控制中心未最小化且本身就在最前台时，按 F10 才收起隐藏；
+                    // 否则（最小化或被其他窗口遮挡）统一唤起到最顶层，避免误关闭。
+                    if (!isMin && fg == target)
                     {
-                        ShowWindow(found[0], SW_RESTORE);
-                        SetForegroundWindow(found[0]);
+                        foreach (var h in found) PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
                     }
                     else
                     {
-                        foreach (var h in found) PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                        const uint SWP_NOMOVE = 0x0002;
+                        const uint SWP_NOSIZE = 0x0001;
+                        const uint SWP_SHOWWINDOW = 0x0040;
+                        if (isMin) ShowWindow(target, SW_RESTORE);
+                        SetWindowPos(target, new IntPtr(-1), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                        SetWindowPos(target, new IntPtr(-2), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                        BringWindowToTop(target);
+                        SetForegroundWindow(target);
                     }
                     return;
                 }
