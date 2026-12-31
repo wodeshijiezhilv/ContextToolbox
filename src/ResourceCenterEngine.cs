@@ -157,14 +157,14 @@ namespace ContextToolbox
                     Name = "听歌识曲双引擎 (MusicRecEngine)",
                     Version = "0.1.0",
                     Description = "纯 Go 单文件双引擎侧车（压缩包约 3.2 MB / 解压 7.5 MB）：整合网易云音乐 + Shazam 逆向指纹，无 Python / WASM 依赖",
-                    Filename = "MusicRecEngine-v0.1.0-win64.zip",
+                    Filename = "MusicRecEngine-v0.1.0-amd64-addon.zip",
                     Sha256 = "d2f5188c99e4599b938297bd1e4283b7dc902408de1d489fcd69d8bb73076a7b",
                     EntryExe = "MusicRecEngine.exe",
                     LaunchArgs = "version",
                     InstallSubdir = "music_rec",
                     Urls = new List<string>
                     {
-                        "https://github.com/wodeshijiezhilv/ContextToolbox/releases/download/v1.3.0/MusicRecEngine-v0.1.0-win64.zip"
+                        "https://github.com/wodeshijiezhilv/ContextToolbox/releases/download/v1.3.1/MusicRecEngine-v0.1.0-amd64-addon.zip"
                     }
                 }
             };
@@ -278,7 +278,7 @@ namespace ContextToolbox
                 }
                 foreach (string r in roots)
                 {
-                    string localZip = Path.Combine(r, "dist", "MusicRecEngine-v0.1.0-win64.zip");
+                    string localZip = Path.Combine(r, "dist", "MusicRecEngine-v0.1.0-amd64-addon.zip");
                     if (File.Exists(localZip))
                     {
                         if (mr.Urls == null) mr.Urls = new List<string>();

@@ -17,15 +17,15 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("右键菜单工具箱 (ContextToolbox)")]
 [assembly: AssemblyProduct("ContextToolbox")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
-[assembly: AssemblyInformationalVersion("1.3.0")]
+[assembly: AssemblyVersion("1.3.1.0")]
+[assembly: AssemblyFileVersion("1.3.1.0")]
+[assembly: AssemblyInformationalVersion("1.3.1")]
 
 namespace ContextToolbox
 {
     internal static class AppVersionInfo
     {
-        public const string Version = "1.3.0";
+        public const string Version = "1.3.1";
         public const string RepoOwner = "wodeshijiezhilv";
         public const string RepoName = "ContextToolbox";
 
@@ -207,31 +207,40 @@ namespace ContextToolbox
                 UsedSource = usedSource
             };
 
-            if (dto.Assets != null)
+            SelectReleaseAssets(dto, res);
+            return res;
+        }
+
+        internal static void SelectReleaseAssets(GitHubReleaseDto dto, UpdateCheckResult res)
+        {
+            if (dto == null || dto.Assets == null || res == null) return;
+            foreach (var a in dto.Assets)
             {
-                foreach (var a in dto.Assets)
+                if (a == null || string.IsNullOrEmpty(a.Name) || string.IsNullOrEmpty(a.BrowserDownloadUrl)) continue;
+                string n = a.Name.ToLowerInvariant();
+                if (n == "sha256sums.txt" || n.EndsWith(".sha256") || n == "sha256sums")
                 {
-                    if (a == null || string.IsNullOrEmpty(a.Name) || string.IsNullOrEmpty(a.BrowserDownloadUrl)) continue;
-                    string n = a.Name.ToLowerInvariant();
-                    if (n == "sha256sums.txt" || n.EndsWith(".sha256") || n == "sha256sums")
-                    {
-                        res.ChecksumUrl = a.BrowserDownloadUrl;
-                    }
-                    else if (n.EndsWith("-win64-bin.zip") || (n.Contains("win64") && n.EndsWith(".zip")))
-                    {
-                        res.BinZipUrl = a.BrowserDownloadUrl;
-                        res.BinZipName = a.Name;
-                        res.BinZipSize = a.Size;
-                    }
-                    else if (n == "contexttoolbox_amd64-setup.exe" || n == "contexttoolbox-setup.exe" || n.EndsWith("-setup.exe") || n == "右键工具箱.exe")
-                    {
-                        res.SetupExeUrl = a.BrowserDownloadUrl;
-                        res.SetupExeName = a.Name;
-                        res.SetupExeSize = a.Size;
-                    }
+                    res.ChecksumUrl = a.BrowserDownloadUrl;
+                }
+                else if (n.StartsWith("contexttoolbox-", StringComparison.Ordinal) && n.EndsWith("-win64-bin.zip", StringComparison.Ordinal))
+                {
+                    res.BinZipUrl = a.BrowserDownloadUrl;
+                    res.BinZipName = a.Name;
+                    res.BinZipSize = a.Size;
+                }
+                else if (string.IsNullOrEmpty(res.BinZipUrl) && n.StartsWith("contexttoolbox", StringComparison.Ordinal) && n.Contains("win64") && n.EndsWith(".zip", StringComparison.Ordinal))
+                {
+                    res.BinZipUrl = a.BrowserDownloadUrl;
+                    res.BinZipName = a.Name;
+                    res.BinZipSize = a.Size;
+                }
+                else if (n == "contexttoolbox_amd64-setup.exe" || n == "contexttoolbox-setup.exe" || n.StartsWith("contexttoolbox", StringComparison.Ordinal) && n.EndsWith("-setup.exe", StringComparison.Ordinal) || n == "右键工具箱.exe")
+                {
+                    res.SetupExeUrl = a.BrowserDownloadUrl;
+                    res.SetupExeName = a.Name;
+                    res.SetupExeSize = a.Size;
                 }
             }
-            return res;
         }
 
         public static List<KeyValuePair<string, IWebProxy>> BuildDownloadAttempts(string url, ProxyHubConfig hubCfg)

@@ -336,6 +336,24 @@ namespace ContextToolbox.SelfTests
                              "984169d53c08ed3bc22d3c7ce04e459cb61b447e7602ad57f916db6a8eb4efd7  ContextToolbox_amd64-Setup.exe\r\n";
             AssertEqual(hex, AutoUpdateEngine.ParseExpectedSha256(sumsBom, "ContextToolbox-v1.1.2-win64-bin.zip"), "ParseExpectedSha256 must handle BOM and * prefix");
 
+            // 验证资产匹配绝不会被可选侧车压缩包（如 MusicRecEngine-*-win64.zip / *-amd64-addon.zip）覆盖
+            var mockRelease = new GitHubReleaseDto
+            {
+                TagName = "v1.3.1",
+                Assets = new List<GitHubReleaseAssetDto>
+                {
+                    new GitHubReleaseAssetDto { Name = "ContextToolbox-v1.3.1-win64-bin.zip", BrowserDownloadUrl = "https://example.invalid/main.zip", Size = 444000 },
+                    new GitHubReleaseAssetDto { Name = "ContextToolbox_amd64-Setup.exe", BrowserDownloadUrl = "https://example.invalid/setup.exe", Size = 470000 },
+                    new GitHubReleaseAssetDto { Name = "MusicRecEngine-v0.1.0-amd64-addon.zip", BrowserDownloadUrl = "https://example.invalid/addon.zip", Size = 3340000 },
+                    new GitHubReleaseAssetDto { Name = "MusicRecEngine-v0.1.0-win64.zip", BrowserDownloadUrl = "https://example.invalid/legacy_addon.zip", Size = 3340000 },
+                    new GitHubReleaseAssetDto { Name = "SHA256SUMS.txt", BrowserDownloadUrl = "https://example.invalid/SHA256SUMS.txt", Size = 380 }
+                }
+            };
+            var mockRes = new UpdateCheckResult();
+            AutoUpdateEngine.SelectReleaseAssets(mockRelease, mockRes);
+            AssertEqual("ContextToolbox-v1.3.1-win64-bin.zip", mockRes.BinZipName, "Updater must pick ContextToolbox main bin zip and ignore sidecar zips");
+            AssertEqual("ContextToolbox_amd64-Setup.exe", mockRes.SetupExeName, "Updater must pick ContextToolbox setup exe");
+
             // 模拟 GitHub Release 资产下载返回 302 Redirect -> CDN 返回 200 正文
             var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
             listener.Start();

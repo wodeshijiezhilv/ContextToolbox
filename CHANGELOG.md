@@ -1,8 +1,21 @@
 # 更新日志（CHANGELOG）
 
 > 仓库：https://github.com/wodeshijiezhilv/ContextToolbox  
-> 最新正式版：**[`v1.3.0`](https://github.com/wodeshijiezhilv/ContextToolbox/releases/tag/v1.3.0)**（2026-12-31）  
-> 说明：历史正式版 `v1.2.0`、`v1.1.2` Release 与对应 tag 均完整保留；早期含已知 Bug 的 `v1.1.0`、`v1.1.1` 已按发版策略清理删除。
+> 最新正式版：**[`v1.3.1`](https://github.com/wodeshijiezhilv/ContextToolbox/releases/tag/v1.3.1)**（2026-12-31）  
+> 说明：历史正式版 `v1.3.0`、`v1.2.0`、`v1.1.2` Release 与对应 tag 均完整保留；早期含已知 Bug 的 `v1.1.0`、`v1.1.1` 已按发版策略清理删除。
+
+---
+
+## [v1.3.1] — 2026-12-31（修复自动更新误匹配侧车 zip 资产）
+
+### 🐛 关键 Bug 修复
+- **修复在线自动更新误将 `MusicRecEngine-*-win64.zip` 识别为主程序更新包（P0）**：
+  - 根因：[`src/AutoUpdateEngine.cs`](src/AutoUpdateEngine.cs) 原匹配条件为 `n.Contains("win64") && n.EndsWith(".zip")`，在 `v1.3.0` Release 新增可选侧车 `MusicRecEngine-v0.1.0-win64.zip` 后，按字母顺序遍历会覆盖主程序更新包 `ContextToolbox-v1.3.0-win64-bin.zip`。
+  - 修复：
+    1. 将自动更新器匹配逻辑收紧为 `SelectReleaseAssets`，主更新包必须以 `contexttoolbox-` 开头（优先 `-win64-bin.zip`），杜绝任意可选侧车压缩包覆盖；
+    2. 将可选侧车发布资产重命名为 `MusicRecEngine-v0.1.0-amd64-addon.zip`（移除 `win64` 关键词），兼容所有旧版 `v1.1.2` / `v1.2.0` 自动更新器；
+    3. [`tests/SelfTestRunner.cs`](tests/SelfTestRunner.cs) 补充资产筛选回归断言（`MusicRecEngine-v0.1.0-win64.zip` / `MusicRecEngine-v0.1.0-amd64-addon.zip` 均必须被忽略）。
+  - 说明：仍在运行 `v1.1.1` 的设备受早期 `HTTP 302` 0 字节 bug（报错 `实际: e3b0c442...`）影响，需手动下载运行一次 `ContextToolbox_amd64-Setup.exe` 覆盖升级；`v1.2.0+` 可直接通过「🔄 检查更新」无损热升级至 `v1.3.1`。
 
 ---
 
